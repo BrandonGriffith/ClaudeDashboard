@@ -1,0 +1,554 @@
+// Claude Dashboard: a local dashboard for Claude Code sessions.
+// Reads the session logs under ~/.claude (read-only). No dependencies.
+//
+//   node server.js          start it (on a free port), or report the one already running
+//   node server.js --find   print the address of the running dashboard
+'use strict';
+
+const http = require('http');
+const net = require('net');
+const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+
+const APP = 'claude-dashboard';
+const HOST = '127.0.0.1';
+// An uncommon port, so projects don't usually collide with it. If it is taken, the next free one is used.
+const FIRST_PORT = Number(process.env.DASHBOARD_PORT) || 47474;
+const PORTS = Array.from({ length: 20 }, (_, i) => FIRST_PORT + i);
+let port = FIRST_PORT;
+// A page can't start a stopped program, so "shut down" first goes to standby: it reads nothing and
+// only waits for the Restart button. After this long it exits for good.
+const STANDBY_MS = Number(process.env.DASHBOARD_STANDBY_MS) || 60 * 1000;
+let standby = null;
+let standbyUntil = 0;
+const CLAUDE_DIR = path.join(os.homedir(), '.claude');
+const PROJECTS_DIR = path.join(CLAUDE_DIR, 'projects');
+const SESSIONS_DIR = path.join(CLAUDE_DIR, 'sessions');
+const INDEX = path.join(__dirname, 'public', 'index.html');
+
+const MAX_EVENTS = 600; // newest events sent for the main session
+const MAX_AGENT_EVENTS = 150;
+
+const clip = (s, n) => {
+  s = typeof s === 'string' ? s : JSON.stringify(s) ?? '';
+  return s.length > n ? s.slice(0, n) + ` … (+${s.length - n} chars)` : s;
+};
+const readJson = (file) => {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+};
+const listDir = (dir) => {
+  try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+};
+const statSafe = (file) => {
+  try { return fs.statSync(file); } catch { return null; }
+};
+
+// ---------- incremental log parsing ----------
+
+const logs = new Map(); // file -> parser state
+
+function newState() {
+  return {
+    offset: 0, rest: Buffer.alloc(0),
+    events: [], tools: new Map(), messages: new Map(), files: new Map(),
+    meta: {}, plan: null, firstTs: null, lastTs: null, lastStop: null, lastKind: null,
+    contextTokens: 0, compactions: 0, toolCounts: {}, errors: 0, turns: 0,
+  };
+}
+
+function readLog(file) {
+  const st = statSafe(file);
+  if (!st) return null;
+  let s = logs.get(file);
+  if (!s || st.size < s.offset) { s = newState(); logs.set(file, s); }
+  if (st.size > s.offset) {
+    const buf = Buffer.alloc(st.size - s.offset);
+    const fd = fs.openSync(file, 'r');
+    let read = 0;
+    try { read = fs.readSync(fd, buf, 0, buf.length, s.offset); } finally { fs.closeSync(fd); }
+    s.offset += read;
+    let data = Buffer.concat([s.rest, buf.subarray(0, read)]);
+    let nl;
+    while ((nl = data.indexOf(10)) !== -1) {
+      const line = data.subarray(0, nl).toString('utf8');
+      data = data.subarray(nl + 1);
+      if (!line.trim()) continue;
+      try { addEntry(s, JSON.parse(line)); } catch { /* skip a bad line */ }
+    }
+    s.rest = Buffer.from(data);
+  }
+  s.mtime = st.mtimeMs;
+  return s;
+}
+
+function addEvent(s, ev) {
+  s.events.push(ev);
+  if (s.events.length > MAX_EVENTS * 2) s.events.splice(0, s.events.length - MAX_EVENTS);
+}
+
+function addEntry(s, o) {
+  const ts = o.timestamp ? Date.parse(o.timestamp) : null;
+  if (ts) { s.firstTs ??= ts; s.lastTs = ts; }
+  if (o.cwd) s.meta.cwd = o.cwd;
+  if (o.version) s.meta.version = o.version;
+  if (o.gitBranch) s.meta.gitBranch = o.gitBranch;
+  if (o.permissionMode) s.meta.permissionMode = o.permissionMode;
+
+  switch (o.type) {
+    case 'custom-title': s.meta.title = o.customTitle; break;
+    case 'agent-name': s.meta.title ??= o.agentName; break;
+    // A message sent while Claude was working is logged this way, not as a 'user' entry.
+    case 'attachment':
+      if (o.attachment?.type === 'queued_command') addPrompt(s, o.attachment.prompt, o.attachment.origin, ts);
+      break;
+    case 'system':
+      if (o.subtype === 'compact_boundary') {
+        s.compactions++;
+        addEvent(s, { kind: 'system', ts, text: 'Conversation was compacted (summarized to free up context)' });
+      }
+      break;
+    case 'user': addUser(s, o, ts); break;
+    case 'assistant': addAssistant(s, o, ts); break;
+  }
+}
+
+const VOICE_PREFIX = /^Spoken on a voice call, by a caller who may not know of the latest messages above:\s*/;
+
+// Only what a person sent counts as yours; sub-agent reports and task notices are shown as system lines.
+function addPrompt(s, content, origin, ts) {
+  const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content || [];
+  let text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
+    .replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').trim();
+  if (!text) return;
+  const from = origin?.kind || 'human';
+  if (from === 'peer') {
+    addEvent(s, { kind: 'system', ts, text: clip(`A sub-agent reported back: ${origin.handbackReportText || ''}`, 600) });
+  } else if (from !== 'human' || text.startsWith('<task-notification>') || text.startsWith('[Request interrupted')) {
+    const summary = text.match(/<summary>([\s\S]*?)<\/summary>/)?.[1];
+    addEvent(s, { kind: 'system', ts, text: clip(summary || text, 600) });
+  } else {
+    const voice = VOICE_PREFIX.test(text);
+    addEvent(s, { kind: 'user', ts, voice, text: clip(text.replace(VOICE_PREFIX, ''), 4000) });
+    s.turns++;
+  }
+  s.lastKind = 'user';
+  s.lastStop = null;
+}
+
+function addUser(s, o, ts) {
+  const content = o.message?.content;
+  if (Array.isArray(content)) {
+    for (const b of content) {
+      if (b.type !== 'tool_result') continue;
+      const call = s.tools.get(b.tool_use_id);
+      if (!call) continue;
+      const out = Array.isArray(b.content)
+        ? b.content.map((c) => c.type === 'text' ? c.text : `[${c.type}]`).join('\n')
+        : b.content;
+      call.done = true;
+      call.endTs = ts;
+      call.result = clip(out ?? '', 2000);
+      call.isError = !!b.is_error;
+      if (b.is_error) s.errors++;
+      s.lastKind = 'tool_result';
+    }
+    if (content.some((b) => b.type === 'tool_result')) return;
+  }
+  if (o.isMeta || o.isCompactSummary) return;
+  // A new message of yours means any tool call still open was interrupted.
+  if ((o.origin?.kind || 'human') === 'human') {
+    for (const call of s.tools.values()) {
+      if (!call.done) Object.assign(call, { done: true, endTs: call.ts, result: '(interrupted: no result)' });
+    }
+  }
+  addPrompt(s, content, o.origin, ts);
+}
+
+function addAssistant(s, o, ts) {
+  const m = o.message || {};
+  if (m.model && m.model !== '<synthetic>') s.meta.model = m.model;
+  if (o.effort) s.meta.effort = o.effort;
+  if (m.usage && m.model !== '<synthetic>') {
+    s.messages.set(m.id || o.uuid, m.usage); // one message spans several log lines
+    s.contextTokens = (m.usage.input_tokens || 0) + (m.usage.cache_read_input_tokens || 0) +
+      (m.usage.cache_creation_input_tokens || 0);
+  }
+  s.lastStop = m.stop_reason ?? null;
+  // The app ticks off the step in progress when a reply ends normally, without logging it. Do the same.
+  // An interrupted reply has no 'end_turn', so its step stays open.
+  if (m.stop_reason === 'end_turn') {
+    for (const step of s.plan || []) if (step.status === 'in_progress') step.status = 'completed';
+  }
+  for (const b of m.content || []) {
+    if (b.type === 'text' && b.text.trim()) {
+      addEvent(s, { kind: 'text', ts, text: clip(b.text, 6000) });
+      s.lastKind = 'text';
+    } else if (b.type === 'thinking') {
+      addEvent(s, { kind: 'thinking', ts, ms: o.thinkingDurationMs || null, text: clip(b.thinking || '', 2000) });
+      s.lastKind = 'thinking';
+    } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
+      addTool(s, b, ts);
+      s.lastKind = 'tool_use';
+    }
+  }
+}
+
+function addTool(s, b, ts) {
+  const input = b.input || {};
+  const call = {
+    kind: 'tool', ts, id: b.id, name: b.name, summary: summarize(b.name, input),
+    note: input.description ? clip(input.description, 200) : '',
+    input: clip(JSON.stringify(input, null, 2), 2500), done: false,
+  };
+  s.tools.set(b.id, call);
+  s.toolCounts[b.name] = (s.toolCounts[b.name] || 0) + 1;
+  addEvent(s, call);
+
+  // Some sub-agents return their final report through this tool instead of plain text.
+  if (b.name === 'SubagentHandback') {
+    s.handback = clip(Object.values(input).find((v) => typeof v === 'string') ?? input, 6000);
+  }
+
+  const file = input.file_path || input.notebook_path;
+  if (file && ['Read', 'Write', 'Edit', 'NotebookEdit'].includes(b.name)) {
+    const f = s.files.get(file) || { path: file, reads: 0, writes: 0, edits: 0 };
+    f[b.name === 'Read' ? 'reads' : b.name === 'Write' ? 'writes' : 'edits']++;
+    f.ts = ts;
+    s.files.set(file, f);
+  }
+  updatePlan(s, b.name, input);
+}
+
+function updatePlan(s, name, input) {
+  if (name === 'TodoWrite' && Array.isArray(input.todos)) {
+    s.plan = input.todos.map((t) => ({ content: t.content, status: t.status }));
+  } else if (name.endsWith('__update_plan')) {
+    if (Array.isArray(input.items)) s.plan = input.items.map((t) => ({ content: t.content, status: t.status }));
+    if (!s.plan) return;
+    if (input.advance) {
+      const cur = s.plan.findIndex((t) => t.status === 'in_progress');
+      if (cur >= 0) s.plan[cur].status = 'completed';
+      const next = s.plan.find((t) => t.status === 'pending');
+      if (next) next.status = 'in_progress';
+    }
+    for (const n of input.done || []) if (s.plan[n - 1]) s.plan[n - 1].status = 'completed';
+    if (input.start && s.plan[input.start - 1]) s.plan[input.start - 1].status = 'in_progress';
+  }
+}
+
+function summarize(name, i) {
+  const v = i.command ?? i.file_path ?? i.notebook_path ?? i.pattern ?? i.url ?? i.query ??
+    i.description ?? i.skill ?? i.prompt ?? i.title ?? i.action ?? i.name;
+  if (v !== undefined) return clip(v, 200);
+  const keys = Object.keys(i);
+  return keys.length ? clip(JSON.stringify(i), 200) : '';
+}
+
+function totals(s) {
+  const t = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, thinking: 0, apiCalls: s.messages.size };
+  for (const u of s.messages.values()) {
+    t.input += u.input_tokens || 0;
+    t.output += u.output_tokens || 0;
+    t.cacheRead += u.cache_read_input_tokens || 0;
+    t.cacheWrite += u.cache_creation_input_tokens || 0;
+    t.thinking += u.output_tokens_details?.thinking_tokens || 0;
+  }
+  return t;
+}
+
+const pendingCalls = (s) => [...s.tools.values()].filter((c) => !c.done);
+
+// ---------- sessions ----------
+
+function pidAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; }
+}
+
+// Sessions that have a running process, keyed by session id.
+function liveSessions() {
+  const live = new Map();
+  for (const d of listDir(SESSIONS_DIR)) {
+    if (!/^\d+\.json$/.test(d.name)) continue; // never open the .key files
+    const j = readJson(path.join(SESSIONS_DIR, d.name));
+    if (j?.sessionId && pidAlive(j.pid)) {
+      live.set(j.sessionId, {
+        pid: j.pid, name: j.name, status: j.status, cwd: j.cwd,
+        startedAt: j.startedAt, entrypoint: j.entrypoint,
+      });
+    }
+  }
+  return live;
+}
+
+function allTranscripts() {
+  const out = [];
+  for (const p of listDir(PROJECTS_DIR)) {
+    if (!p.isDirectory()) continue;
+    const dir = path.join(PROJECTS_DIR, p.name);
+    for (const f of listDir(dir)) {
+      if (!/^[0-9a-f-]{36}\.jsonl$/i.test(f.name)) continue;
+      const file = path.join(dir, f.name);
+      const st = statSafe(file);
+      if (st) out.push({ id: f.name.slice(0, -6), file, project: p.name, mtime: st.mtimeMs });
+    }
+  }
+  // A moved session can leave two logs: keep the newest.
+  out.sort((a, b) => b.mtime - a.mtime);
+  return out.filter((t, i) => out.findIndex((x) => x.id === t.id) === i);
+}
+
+const titles = new Map(); // id -> title, for the picker
+function titleOf(t) {
+  if (titles.has(t.id)) return titles.get(t.id);
+  const custom = readJson(path.join(path.dirname(t.file), t.id, 'custom-title.json'));
+  let title = custom?.customTitle || custom?.title;
+  if (!title) {
+    try {
+      const fd = fs.openSync(t.file, 'r');
+      const buf = Buffer.alloc(200000);
+      const n = fs.readSync(fd, buf, 0, buf.length, 0);
+      fs.closeSync(fd);
+      const head = buf.toString('utf8', 0, n);
+      const m = head.match(/"customTitle":("(?:[^"\\]|\\.)*")/) ||
+        head.match(/"lastPrompt":("(?:[^"\\]|\\.)*")/);
+      if (m) title = clip(JSON.parse(m[1]), 60);
+    } catch { /* no title */ }
+  }
+  if (title) titles.set(t.id, title);
+  return title || t.id.slice(0, 8);
+}
+
+function sessionList(transcripts, live) {
+  return transcripts.slice(0, 40).map((t) => ({
+    id: t.id,
+    title: live.get(t.id)?.name || titleOf(t),
+    project: t.project,
+    mtime: t.mtime,
+    live: live.has(t.id),
+    status: live.get(t.id)?.status || null,
+  }));
+}
+
+// ---------- sub-agents ----------
+
+function findAgentLogs(dir, out = []) {
+  for (const d of listDir(dir)) {
+    const p = path.join(dir, d.name);
+    if (d.isDirectory()) findAgentLogs(p, out);
+    else if (/^agent-.*\.jsonl$/.test(d.name)) out.push(p);
+  }
+  return out;
+}
+
+function agentsFor(t, main, alive) {
+  const dir = path.join(path.dirname(t.file), t.id, 'subagents');
+  return findAgentLogs(dir).map((file) => {
+    const s = readLog(file);
+    if (!s) return null;
+    const meta = readJson(file.replace(/\.jsonl$/, '.meta.json')) || {};
+    const parent = meta.toolUseId ? main.tools.get(meta.toolUseId) : null;
+    const pending = pendingCalls(s);
+    const ended = !pending.length && (s.lastStop === 'end_turn' || !!s.handback);
+    let status;
+    if (meta.finished || ended) status = 'finished';
+    else if (parent?.done && parent.isError) status = 'failed';
+    else if (alive && Date.now() - s.mtime < 10 * 60 * 1000) status = 'running';
+    else status = 'stopped';
+    const first = s.events.find((e) => e.kind === 'user');
+    const texts = s.events.filter((e) => e.kind === 'text');
+    const workflow = path.relative(dir, path.dirname(file));
+    return {
+      id: path.basename(file, '.jsonl').slice(6),
+      type: meta.agentType || 'agent',
+      description: meta.description || '',
+      model: s.meta.model || meta.model || '',
+      group: workflow || null,
+      depth: meta.spawnDepth || 1,
+      status,
+      doing: status === 'running' ? activity(s) : null,
+      startTs: s.firstTs,
+      endTs: status === 'running' ? null : s.lastTs,
+      tokens: totals(s),
+      contextTokens: s.contextTokens,
+      toolCounts: s.toolCounts,
+      errors: s.errors,
+      prompt: first?.text || '',
+      report: status === 'running' ? '' : s.handback || texts.at(-1)?.text || '',
+      events: s.events.filter((e) => e !== first).slice(-MAX_AGENT_EVENTS),
+    };
+  }).filter(Boolean).sort((a, b) => (b.startTs || 0) - (a.startTs || 0));
+}
+
+// A short "what is it doing right now".
+function activity(s) {
+  const pending = pendingCalls(s);
+  if (pending.length) {
+    return { state: 'tool', calls: pending.map((c) => ({ name: c.name, summary: c.summary, note: c.note, ts: c.ts })) };
+  }
+  if (s.lastStop === 'end_turn' || s.lastStop === 'stop_sequence') return { state: 'waiting', since: s.lastTs };
+  return { state: 'thinking', since: s.lastTs };
+}
+
+function sessionState(id) {
+  const live = liveSessions();
+  const transcripts = allTranscripts();
+  // A session that was asked for is never swapped for a different one.
+  const t = id ? transcripts.find((x) => x.id === id) : transcripts[0];
+  const sessions = sessionList(transcripts, live);
+  if (!t) return { sessions, session: null };
+
+  const s = readLog(t.file);
+  const info = live.get(t.id);
+  const agents = agentsFor(t, s, !!info);
+  let now = activity(s);
+  if (!info) now = { state: 'closed', since: s.lastTs };
+  else if (info.status === 'idle') now = { state: 'waiting', since: s.lastTs };
+
+  return {
+    sessions,
+    session: {
+      id: t.id,
+      title: info?.name || s.meta.title || titleOf(t),
+      ...s.meta,
+      live: !!info,
+      status: info?.status || 'not running',
+      pid: info?.pid || null,
+      entrypoint: info?.entrypoint || null,
+      startTs: s.firstTs,
+      lastTs: s.lastTs,
+      now,
+      tokens: totals(s),
+      contextTokens: s.contextTokens,
+      compactions: s.compactions,
+      // One point per model reply, for the context and output charts.
+      history: [...s.messages.values()].slice(-120).map((u) => ({
+        context: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
+        output: u.output_tokens || 0,
+      })),
+      turns: s.turns,
+      errors: s.errors,
+      toolCounts: s.toolCounts,
+      plan: s.plan,
+      files: [...s.files.values()].sort((a, b) => b.ts - a.ts),
+      commands: [...s.tools.values()].filter((c) => c.name === 'Bash' || c.name === 'PowerShell').slice(-60).reverse(),
+      events: s.events.slice(-MAX_EVENTS),
+      agents,
+    },
+  };
+}
+
+// ---------- server ----------
+
+const server = http.createServer((req, res) => {
+  // Only answer requests addressed to this PC, so other websites can't read the logs.
+  const host = (req.headers.host || '').toLowerCase();
+  if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(host)) {
+    res.writeHead(403).end('Forbidden');
+    return;
+  }
+  const url = new URL(req.url, `http://${HOST}`);
+  const send = (code, type, body, extra) => {
+    res.writeHead(code, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      ...extra,
+    });
+    res.end(body);
+  };
+  try {
+    if (url.pathname === '/') {
+      // Loading the page (Restart, or "open the dashboard") wakes it.
+      clearTimeout(standby);
+      standby = null;
+      return send(200, 'text/html; charset=utf-8', fs.readFileSync(INDEX));
+    }
+    if (url.pathname === '/api/shutdown') {
+      // Only the page's own button: other websites can't send this header here.
+      if (req.method !== 'POST' || req.headers['x-dashboard'] !== 'shutdown') return send(403, 'text/plain', 'Forbidden');
+      clearTimeout(standby);
+      standbyUntil = Date.now() + STANDBY_MS;
+      standby = setTimeout(() => {
+        console.log('Claude Dashboard closed after standby.');
+        server.close();
+        server.closeAllConnections();
+      }, STANDBY_MS);
+      logs.clear();
+      console.log('Claude Dashboard shut down from the page.');
+      return send(200, 'application/json', JSON.stringify({ standbyMs: STANDBY_MS }));
+    }
+    if (url.pathname === '/api/ping') return send(200, 'application/json', JSON.stringify({ app: APP }));
+    if (url.pathname === '/api/state') {
+      if (standby) return send(503, 'text/plain', 'Shut down', { 'X-Standby-Ms': String(Math.max(0, standbyUntil - Date.now())) });
+      const body = JSON.stringify(sessionState(url.searchParams.get('session')));
+      const tag = crypto.createHash('sha1').update(body).digest('hex');
+      if (url.searchParams.get('have') === tag) return send(204, 'application/json', '');
+      return send(200, 'application/json', body, { 'X-State': tag });
+    }
+    send(404, 'text/plain', 'Not found');
+  } catch (e) {
+    console.error(e);
+    send(500, 'text/plain', 'Error reading session logs');
+  }
+});
+
+// ---------- picking a port ----------
+
+// Is anything listening there? Checked on both loopback addresses before taking a port, because
+// Windows would otherwise let us share a port with a project and steal its "localhost" visitors.
+const answers = (p, host) => new Promise((done) => {
+  const sock = net.connect({ port: p, host });
+  const end = (yes) => { sock.destroy(); done(yes); };
+  sock.setTimeout(500, () => end(false));
+  sock.once('connect', () => end(true));
+  sock.once('error', () => end(false));
+});
+
+const isDashboard = (p) => new Promise((done) => {
+  const req = http.get({ host: HOST, port: p, path: '/api/ping', timeout: 800 }, (res) => {
+    let body = '';
+    res.on('data', (d) => { body += d; if (body.length > 200) req.destroy(); });
+    res.on('end', () => { try { done(JSON.parse(body).app === APP); } catch { done(false); } });
+  });
+  req.on('timeout', () => req.destroy());
+  req.on('error', () => done(false));
+  req.on('close', () => done(false));
+});
+
+async function findRunning() {
+  const found = await Promise.all(PORTS.map(isDashboard));
+  return PORTS[found.indexOf(true)];
+}
+
+const listen = (p) => new Promise((done, fail) => {
+  server.once('error', fail);
+  server.listen(p, HOST, () => { server.removeListener('error', fail); done(); });
+});
+
+const address = (p) => `http://127.0.0.1:${p}`;
+
+async function main() {
+  const running = await findRunning();
+  if (process.argv.includes('--find')) {
+    if (running) console.log(address(running));
+    process.exitCode = running ? 0 : 1;
+    return;
+  }
+  if (running) return console.log(`Claude Dashboard is already running: ${address(running)}`);
+  for (const p of PORTS) {
+    if (await answers(p, '127.0.0.1') || await answers(p, '::1')) continue;
+    port = p;
+    try {
+      await listen(p);
+      return console.log(`Claude Dashboard: ${address(p)}`);
+    } catch (e) {
+      if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') throw e;
+    }
+  }
+  console.error(`No free port between ${PORTS[0]} and ${PORTS.at(-1)}.`);
+  process.exitCode = 1;
+}
+
+main();

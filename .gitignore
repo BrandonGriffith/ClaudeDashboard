@@ -1,0 +1,16 @@
+# Secrets and keys must never be committed
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+credentials.json
+cookies*
+
+# Claude Code session logs and local settings
+*.jsonl
+.claude/
+
+# Local noise
+node_modules/
+*.log
