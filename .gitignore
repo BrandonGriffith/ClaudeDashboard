@@ -14,3 +14,15 @@ cookies*
 # Local noise
 node_modules/
 *.log
+
+# Temporary and editor files
+*.tmp
+*.temp
+*.swp
+*~
+*.bak
+Thumbs.db
+desktop.ini
+.DS_Store
+.vscode/
+.idea/
