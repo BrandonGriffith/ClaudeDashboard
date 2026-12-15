@@ -20,7 +20,7 @@
     background:radial-gradient(60% 45% at 15% 0%, rgba(224,122,85,.17), transparent 70%),
       radial-gradient(50% 40% at 100% 12%, rgba(152,135,239,.14), transparent 70%),
       radial-gradient(60% 45% at 50% 105%, rgba(0,168,136,.10), transparent 70%); }
-  header { position:sticky; top:0; z-index:3; background:rgba(18,18,17,.88); backdrop-filter:blur(8px);
+  header { position:sticky; top:0; z-index:3; background:rgba(18,18,17,.97);
     border-bottom:1px solid var(--line); padding:9px 12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   h1 { font-size:15px; margin:0; white-space:nowrap; background:linear-gradient(90deg,#ffb08f,var(--accent),#c79bff);
     -webkit-background-clip:text; background-clip:text; color:transparent; }
@@ -59,8 +59,8 @@
   .chip { display:inline-flex; gap:6px; align-items:center; border:1px solid var(--line); background:var(--panel2); border-radius:99px; padding:2px 10px; font-size:12px; margin:0 6px 6px 0; }
   .callrow { border-left:3px solid var(--c); padding:2px 0 2px 9px; margin:8px 0; min-width:0; }
   .bigbrain { display:inline-flex; flex:none; color:var(--accent); opacity:.55; }
-  .bigbrain.live { opacity:1; animation:brain 1.5s ease-in-out infinite; animation-delay:var(--phase); }
-  @keyframes brain { 50% { transform:scale(1.13); filter:drop-shadow(0 0 12px var(--accent)); } }
+  .bigbrain.live { opacity:1; will-change:transform; filter:drop-shadow(0 0 8px var(--accent)); animation:brain 1.5s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes brain { 50% { transform:scale(1.13); } }
   .wave { display:flex; align-items:center; gap:3px; height:30px; margin:8px 0; overflow:hidden; }
   .wave i { flex:1; max-width:7px; height:100%; border-radius:3px; background:linear-gradient(180deg,var(--accent),#9887ef); transform:scaleY(.12); }
   .wave.live i { animation:wave 1.2s ease-in-out infinite; }
@@ -103,13 +103,12 @@
   /* agents + feed */
   .agents { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr)); gap:10px; }
   .agent { background:var(--panel2); border:1px solid var(--line); border-top:3px solid var(--c); border-radius:10px; padding:11px; min-width:0; }
-  .agent.running { box-shadow:0 0 18px color-mix(in srgb,var(--c) 40%,transparent); }
   .model { font-size:11px; font-weight:600; white-space:nowrap; border:1px solid var(--line); background:#141413; border-radius:99px; padding:0 7px; }
   .crew-wrap { grid-column:1/-1; min-width:0; border-top:1px dashed var(--line); padding-top:12px; }
   .crew { display:grid; grid-template-columns:repeat(auto-fill,minmax(92px,1fr)); gap:10px; max-height:300px; overflow:auto; }
   .mate { display:flex; flex-direction:column; align-items:center; gap:4px; min-width:0; padding:10px 4px 7px; background:var(--panel2); border:1px solid var(--line); border-radius:12px; font-size:12px; }
   .mate b { max-width:100%; color:var(--c); }
-  .mate.running { border-color:var(--c); box-shadow:inset 0 0 16px color-mix(in srgb,var(--c) 22%,transparent); }
+  .mate.running { border-color:var(--c); }
   .mate.running .avatar { animation:bob 2s ease-in-out infinite; animation-delay:var(--phase); }
   .leaving { font-size:11px; font-weight:600; color:var(--bad); white-space:nowrap; font-variant-numeric:tabular-nums; }
   .avatar { display:inline-flex; flex:none; align-items:center; justify-content:center; border-radius:50%; border:2px solid var(--r); background:color-mix(in srgb,var(--w) 14%,#141413); }
@@ -142,12 +141,142 @@
   .plan .completed { color:var(--dim); }
   .plan .completed svg { color:var(--good); } .plan .in_progress svg { color:var(--busy); }
   .plan svg { width:15px; height:15px; margin-top:2px; }
-  @media (prefers-reduced-motion:reduce) { * { animation:none !important; } }
+
+  /* ---------- motion ----------
+     Kept cheap on purpose: only transform and opacity loop forever (no box-shadow, filter, background or border animation),
+     so they run on the graphics card. Looping effects use --phase and a period that divides 12 s so a redraw never restarts them.
+     Things that appear are animated from script (enter, below), so they play once, not on every redraw. */
+  body::before { inset:-8%; animation:drift 30s ease-in-out infinite alternate; }
+  @keyframes drift { from { transform:translate3d(-2%,-1%,0); } to { transform:translate3d(2%,2%,0); } }
+  #bg { position:fixed; inset:0; width:100%; height:100%; z-index:-1; pointer-events:none; }
+  .logo { display:inline-block; color:var(--accent); -webkit-text-fill-color:var(--accent); animation:spin 12s linear infinite; }
+  #beat { position:absolute; left:0; bottom:-1px; height:2px; width:0; background:linear-gradient(90deg,transparent,var(--accent),#c79bff); pointer-events:none; }
+  button, select { transition:translate .15s, border-color .15s, background .15s, scale .1s; }
+  button:not(:disabled):hover { translate:0 -1px; }
+  button:not(:disabled):active { scale:.95; }
+  .ripple { position:fixed; width:70px; height:70px; border:2px solid var(--accent); border-radius:50%; pointer-events:none; z-index:6; }
+  #tip { animation:tipin .14s ease-out; }
+  @keyframes tipin { from { opacity:0; scale:.9; } }
+
+  .panel { position:relative; overflow:hidden; transition:translate .25s, border-color .25s; }
+  .panel:hover { translate:0 -2px; border-color:color-mix(in srgb,var(--accent) 45%,var(--line)); }
+  .panel::after { content:""; position:absolute; inset:0; pointer-events:none; opacity:0; transition:opacity .3s;
+    background:radial-gradient(260px circle at var(--mx,50%) var(--my,50%), rgba(224,122,85,.10), transparent 70%); }
+  .panel:hover::after { opacity:1; }
+
+  .bigbrain { position:relative; }
+  .bigbrain:not(.live) { animation:breathe 4s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes breathe { 50% { transform:scale(1.05); opacity:.8; } }
+  .bigbrain.live::before, .bigbrain.live::after { content:""; position:absolute; left:50%; top:50%; width:7px; height:7px; margin:-3.5px; border-radius:50%;
+    background:var(--accent); animation:orbit 3s linear infinite; animation-delay:var(--phase); }
+  .bigbrain.live::after { --r:54px; background:#c79bff; animation-duration:4s; animation-direction:reverse; }
+  @keyframes orbit { from { transform:rotate(0) translateX(var(--r,46px)); } to { transform:rotate(360deg) translateX(var(--r,46px)); } }
+  .dots { display:inline-flex; gap:4px; margin-left:8px; vertical-align:middle; }
+  .dots i { width:6px; height:6px; border-radius:50%; background:var(--accent); animation:hop 1.2s ease-in-out infinite; animation-delay:calc(var(--phase) - var(--d)*.15s); }
+  @keyframes hop { 0%,60%,100% { transform:translateY(0); } 30% { transform:translateY(-6px); } }
+  .chip { transition:translate .15s, border-color .15s; }
+  .chip:hover { translate:0 -2px; border-color:var(--accent); }
+
+  .stat { transition:translate .2s; }
+  .stat:hover { translate:0 -3px; }
+  .sdot { position:absolute; right:4.5px; width:7px; height:7px; border-radius:50%; background:var(--c); }
+  .sdot::after, .enddot::after { content:""; position:absolute; inset:-1px; border-radius:50%; border:2px solid var(--c); animation:dotring 2s ease-out infinite; animation-delay:var(--phase); }
+  @keyframes dotring { from { transform:scale(1); opacity:.9; } to { transform:scale(3.4); opacity:0; } }
+  .chartbox { position:relative; }
+  .enddot { position:absolute; right:-3px; width:8px; height:8px; border-radius:50%; background:var(--c-other); --c:var(--c-other); }
+  .scan { position:absolute; inset:0; pointer-events:none; overflow:hidden; }
+  .scan::after { content:""; position:absolute; top:0; bottom:0; left:0; width:18%; translate:-100% 0; border-right:1px solid rgba(224,122,85,.45);
+    background:linear-gradient(90deg,transparent,rgba(224,122,85,.16)); animation:scan 6s linear infinite; animation-delay:var(--phase); }
+  @keyframes scan { to { translate:560% 0; } }
+
+  .bar i { transform-origin:left center; }
+  .track i { transform-origin:left center; }
+  .track i.run { box-shadow:0 0 8px var(--c);
+    background-image:linear-gradient(45deg,rgba(255,255,255,.28) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.28) 50%,rgba(255,255,255,.28) 75%,transparent 75%); background-size:16px 16px; }
+
+  .agent { transition:translate .2s; }
+  .agent:hover { translate:0 -3px; }
+  .mate { transition:translate .2s, border-color .3s; }
+  .mate:hover { translate:0 -3px; }
+  .mate.lv { animation:leave 10s linear both; animation-delay:var(--lv); }
+  @keyframes leave { 0%,55% { opacity:1; scale:1; } 100% { opacity:.3; scale:.9; } }
+  .leaving { animation:pulse 1s ease-in-out infinite; animation-delay:var(--phase); }
+  .avatar { position:relative; }
+  .avatar svg { display:block; }
+  .mate.running .avatar svg, .agent.running .avatar svg { animation:wiggle 1.2s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes wiggle { 0%,100% { rotate:-9deg; scale:1; } 50% { rotate:9deg; scale:1.07; } }
+  .mate.running .avatar::after, .agent.running .avatar::after { content:""; position:absolute; inset:-6px; border-radius:50%; border:2px dashed var(--c); opacity:.85;
+    animation:spin 6s linear infinite; animation-delay:var(--phase); }
+
+  .plan .in_progress svg { animation:throb 1.2s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes throb { 50% { transform:scale(1.3); } }
+  .ev { transition:translate .15s; }
+  .ev:hover { translate:3px 0; }
+  .ev.pending .node { position:relative; }
+  .ev.pending .node::after { content:""; position:absolute; inset:-1px; border-radius:9px; border:2px solid var(--c); animation:nodering 1.5s ease-out infinite; animation-delay:var(--phase); }
+  @keyframes nodering { from { transform:scale(1); opacity:.8; } to { transform:scale(1.7); opacity:0; } }
+  /* ---------- more motion, all on the graphics card ----------
+     Only transform and opacity change in these loops, so the browser moves ready-made layers around
+     (no repainting, almost no CPU). will-change keeps each moving piece on its own layer. */
+  #bg, body::before { will-change:transform; }
+  .panel:not(.hero)::before { content:""; position:absolute; left:0; top:0; width:40%; height:2px; pointer-events:none; will-change:transform;
+    background:linear-gradient(90deg,transparent,var(--accent),transparent); opacity:.7; animation:sweep 6s linear infinite; animation-delay:var(--phase); }
+  @keyframes sweep { from { transform:translateX(-100%); } to { transform:translateX(250%); } }
+
+  /* Hero border: a coloured wheel turns behind the panel and shows only as a thin ring. */
+  .hero::before { content:""; position:absolute; left:50%; top:50%; width:max(160%,900px); aspect-ratio:1; margin:calc(max(160%,900px) / -2) 0 0 calc(max(160%,900px) / -2);
+    background:conic-gradient(from 0deg,transparent 0 55%,var(--accent) 75%,#c79bff 90%,transparent); will-change:transform; pointer-events:none;
+    animation:spin 6s linear infinite; animation-delay:var(--phase); }
+  .hero::after { inset:2px; border-radius:12px; opacity:1; transition:none; background:linear-gradient(180deg,rgba(255,255,255,.035),transparent 90px),var(--panel); }
+  .hero > * { position:relative; z-index:1; }
+
+  h1 { position:relative; }
+  .stat::before { content:""; position:absolute; top:0; bottom:0; left:0; width:35%; pointer-events:none; will-change:transform;
+    background:linear-gradient(100deg,transparent,rgba(255,255,255,.10),transparent); animation:glint 6s ease-in-out infinite; animation-delay:calc(var(--phase) - var(--i,0)*.5s); }
+  @keyframes glint { 0% { transform:translateX(-120%); } 30%,100% { transform:translateX(420%); } }
+  .stat .ico { animation:float 3s ease-in-out infinite; animation-delay:calc(var(--phase) - var(--i,0)*.3s); }
+  @keyframes float { 50% { transform:translateY(-3px); } }
+  .bar i { position:relative; overflow:hidden; }
+  .bar i::after { content:""; position:absolute; inset:0; width:40%; will-change:transform; background:linear-gradient(90deg,transparent,rgba(255,255,255,.35),transparent);
+    animation:shine 3s linear infinite; animation-delay:var(--phase); }
+  @keyframes shine { from { transform:translateX(-100%); } to { transform:translateX(280%); } }
+  .track i.run { position:relative; overflow:hidden; background-image:none; }
+  .track i.run::after { content:""; position:absolute; inset:0 -16px 0 0; will-change:transform; animation:stripes 1s linear infinite;
+    background-image:linear-gradient(45deg,rgba(255,255,255,.28) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.28) 50%,rgba(255,255,255,.28) 75%,transparent 75%); background-size:16px 16px; }
+  @keyframes stripes { to { transform:translateX(16px); } }
+
+  .callrow { position:relative; }
+  .callrow::before { content:""; position:absolute; inset:0; pointer-events:none; opacity:0; animation:callglow 3s ease-in-out infinite; animation-delay:var(--phase);
+    background:linear-gradient(90deg,color-mix(in srgb,var(--c) 28%,transparent),transparent 70%); }
+  @keyframes callglow { 50% { opacity:1; } }
+
+  .agent, .mate { position:relative; }
+  .agent.running::after, .mate.running::after { content:""; position:absolute; inset:0; border-radius:inherit; pointer-events:none; opacity:.25; will-change:opacity;
+    box-shadow:0 0 22px color-mix(in srgb,var(--c) 60%,transparent), inset 0 0 18px color-mix(in srgb,var(--c) 45%,transparent);
+    animation:glow 2s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes glow { 50% { opacity:1; } }
+  .avatar svg { animation:sway 4s ease-in-out infinite; animation-delay:var(--phase); }
+  @keyframes sway { 50% { rotate:4deg; } }
+  .mate.running .avatar svg, .agent.running .avatar svg { animation:wiggle 1.2s ease-in-out infinite; animation-delay:var(--phase); }
+  .eye { transform-box:fill-box; transform-origin:center; animation:blink 4s infinite; animation-delay:var(--phase); }
+  @keyframes blink { 0%,94%,100% { transform:scaleY(1); } 97% { transform:scaleY(.1); } }
+
+  .plan .in_progress { position:relative; overflow:hidden; }
+  .plan .in_progress::after { content:""; position:absolute; top:0; bottom:0; left:0; width:30%; pointer-events:none; will-change:transform;
+    background:linear-gradient(90deg,transparent,rgba(224,122,85,.22),transparent); animation:planrun 2s linear infinite; animation-delay:var(--phase); }
+  @keyframes planrun { from { transform:translateX(-100%); } to { transform:translateX(400%); } }
+
+  /* Nothing loops while the tab is out of sight. */
+  body.away *, body.away *::before, body.away *::after { animation-play-state:paused !important; }
+
+  @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } #bg { display:none; } }
 </style>
 </head>
 <body>
+<canvas id="bg" aria-hidden="true"></canvas>
 <header>
-  <h1>✳ Claude Dashboard</h1>
+  <div id="beat"></div>
+  <h1><span class="logo">✳</span> Claude Dashboard</h1>
   <select id="picker" title="Session"></select>
   <span id="status"></span>
   <span class="spacer"></span>
@@ -162,7 +291,7 @@
 'use strict';
 const params = new URLSearchParams(location.search);
 let sessionId = params.get('session') || '';
-let stopped = false, paused = false, have = '', pressed = false, state = null, filter = 'all', search = '';
+let lastDraw = 0, stopped = false, paused = false, have = '', pressed = false, state = null, filter = 'all', search = '';
 const open = new Set(); // which <details> are expanded, kept across refreshes
 
 // All log text is inserted as text nodes, never as HTML.
@@ -178,9 +307,97 @@ const h = (tag, attrs, ...kids) => make(document.createElement(tag), attrs, kids
 const g = (tag, attrs, ...kids) => make(document.createElementNS('http://www.w3.org/2000/svg', tag), attrs, kids);
 
 function fold(key, summary, ...body) {
-  const d = h('details', { open: open.has(key) ? '' : null }, h('summary', {}, summary), ...body);
-  d.ontoggle = () => d.open ? open.add(key) : open.delete(key);
+  const sm = h('summary', {}, summary);
+  const d = h('details', { open: open.has(key) ? '' : null }, sm, ...body);
+  sm.onclick = () => { d._user = true; };
+  d.ontoggle = () => {
+    d.open ? open.add(key) : open.delete(key);
+    // Unfold only when the user opened it, not when a redraw puts it back.
+    if (d.open && d._user && !RM.matches) {
+      d._user = false;
+      [...d.children].slice(1).forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(-8px)' }, { opacity: 1, transform: 'none' }],
+        { duration: 300, delay: i * 50, easing: 'ease-out', fill: 'backwards' }));
+    }
+  };
   return d;
+}
+
+// ---------- motion ----------
+// Redraws replace every element, so anything that should play once is keyed and played from here.
+const RM = matchMedia('(prefers-reduced-motion:reduce)');
+const born = new Map(), shown = new Map(), lastW = new Map(), lastBW = new Map(), tweens = [];
+let busyNow = false;
+const resetMotion = () => { born.clear(); shown.clear(); lastW.clear(); lastBW.clear(); };
+const inn = (el, type, key) => { el.dataset.in = type; el.dataset.k = type + ':' + key; return el; };
+const watch = (el, key, val) => { el.dataset.w = key; el.dataset.wv = String(val); return el; };
+const grown = (el, key, width, left) => { el.dataset.bwk = key; el.dataset.bw = width; if (left !== undefined) el.dataset.bl = left; return el; };
+const IN = {
+  rise: [{ opacity: 0, transform: 'translateY(20px) scale(.98)' }, { opacity: 1, transform: 'none' }],
+  slide: [{ opacity: 0, transform: 'translateX(-24px)' }, { opacity: 1, transform: 'none' }],
+  pop: [{ opacity: 0, transform: 'scale(.5)' }, { opacity: 1, transform: 'scale(1.1)', offset: .65 }, { opacity: 1, transform: 'scale(1)' }],
+  growx: [{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }],
+  growy: [{ transform: 'scaleY(0)' }, { transform: 'scaleY(1)' }],
+  sweep: [{ opacity: 0, transform: 'rotate(-140deg) scale(.5)' }, { opacity: 1, transform: 'none' }],
+};
+const DUR = { rise: 650, slide: 450, pop: 550, growx: 900, growy: 750, sweep: 950 };
+const ORIGIN = { growx: '0 50%', growy: '50% 100%' };
+function enter(root) {
+  if (RM.matches) return;
+  const now = Date.now(), initial = !born.size;
+  let n = 0;
+  for (const el of root.querySelectorAll('[data-in]')) {
+    const k = el.dataset.k, type = el.dataset.in;
+    let t = born.get(k);
+    if (t === undefined) { t = now + Math.min(initial ? 800 : 280, n++ * (initial ? 50 : 70)); born.set(k, t); }
+    const dur = DUR[type];
+    if (now - t >= dur) continue;
+    const r = el.getBoundingClientRect();
+    if (r.bottom < -80 || r.top > innerHeight + 80) continue; // not on screen
+    if (el.ownerSVGElement) el.style.transformBox = 'fill-box';
+    el.style.transformOrigin = ORIGIN[type] || '50% 50%';
+    el.animate(IN[type], { duration: dur, delay: t - now, fill: 'backwards', easing: 'cubic-bezier(.2,.8,.2,1)' });
+  }
+}
+// A value that changed since the last redraw flashes.
+function flashes(root) {
+  for (const el of root.querySelectorAll('[data-w]')) {
+    const old = lastW.get(el.dataset.w);
+    lastW.set(el.dataset.w, el.dataset.wv);
+    if (!RM.matches && old !== undefined && old !== el.dataset.wv) {
+      // SVG text scales about its own centre, not the corner of the drawing; inline text can't scale at all.
+      if (el.ownerSVGElement) { el.style.transformBox = 'fill-box'; el.style.transformOrigin = 'center'; }
+      else if (getComputedStyle(el).display === 'inline') el.style.display = 'inline-block';
+      el.animate([{ scale: 1.3, color: '#fff', textShadow: '0 0 16px var(--accent)' }, { scale: 1 }], { duration: 750, easing: 'ease-out' });
+    }
+  }
+}
+// A bar whose size changed slides to its new size.
+function slides(root) {
+  for (const el of root.querySelectorAll('[data-bwk]')) {
+    const w = +el.dataset.bw, l = el.dataset.bl === undefined ? null : +el.dataset.bl, o = lastBW.get(el.dataset.bwk);
+    lastBW.set(el.dataset.bwk, [w, l]);
+    if (RM.matches || !o || (o[0] === w && o[1] === l)) continue;
+    const from = { width: o[0] + '%' }, to = { width: w + '%' };
+    if (l !== null) { from.left = o[1] + '%'; to.left = l + '%'; }
+    el.animate([from, to], { duration: 700, easing: 'ease-out' });
+  }
+}
+// Numbers count up to their value.
+function counter(key, value, fmt = String) {
+  const from = shown.get(key) ?? 0;
+  const el = h('b', {}, fmt(RM.matches ? value : from));
+  if (!RM.matches && from !== value) tweens.push({ el, from, to: value, fmt });
+  shown.set(key, value);
+  return watch(el, key, value);
+}
+function runTweens() {
+  if (!tweens.length) return;
+  const list = tweens.splice(0), t0 = performance.now();
+  (function step(now) {
+    const k = Math.min(1, (now - t0) / 900), e = 1 - Math.pow(1 - k, 3);
+    for (const w of list) if (w.el.isConnected) w.el.textContent = w.fmt(Math.round(w.from + (w.to - w.from) * e));
+    if (k < 1) requestAnimationFrame(step);
+  })(t0);
 }
 
 // ---------- icons and tool kinds ----------
@@ -235,7 +452,7 @@ function modelName(id) {
   return m ? `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? '.' + m[3] : ''}` : id || 'model unknown';
 }
 const short = (s, n) => s.length > n ? s.slice(0, n - 1) + '…' : s;
-const panel = (ico, title, ...body) => h('div', { class: 'panel' }, h('h2', {}, icon(ico, 15), title), ...body);
+const panel = (ico, title, ...body) => inn(h('div', { class: 'panel' }, h('h2', {}, icon(ico, 15), title), ...body), 'rise', 'panel:' + ico + title.split(/[ ·]/)[0]);
 
 // ---------- sub-agent characters ----------
 // Each sub-agent gets its own creature and color, in the order they were started.
@@ -244,7 +461,8 @@ const INK = '#141413';
 const c = (cx, cy, r, fill) => g('circle', { cx, cy, r, fill });
 const p = (d, fill) => g('path', { d, fill });
 const line = (d, col = INK) => g('path', { d, fill: 'none', stroke: col, 'stroke-width': 1.6, 'stroke-linecap': 'round' });
-const eyes = (x1, x2, y, r = 2) => [c(x1, y, r, INK), c(x2, y, r, INK), c(x1 + .7, y - .7, r * .35, '#fff'), c(x2 + .7, y - .7, r * .35, '#fff')];
+const eye = (cx, cy, r) => g('circle', { cx, cy, r, fill: INK, class: 'eye' }); // blinks
+const eyes = (x1, x2, y, r = 2) => [eye(x1, y, r), eye(x2, y, r), c(x1 + .7, y - .7, r * .35, '#fff'), c(x2 + .7, y - .7, r * .35, '#fff')];
 const CREATURES = [
   ['Ember the Fox', '#ff9d5c', (k) => [p('M7 6l10 8H9zM33 6l-10 8h8z', k), p('M6 14h28L20 35z', k), p('M9 20l11 15 11-15-11 7z', '#fff3e6'), eyes(15, 25, 19), c(20, 32, 2.2, INK)]],
   ['Ollie the Owl', '#b9a2ff', (k) => [p('M8 6l8 5h8l8-5v19a12 11 0 01-24 0z', k), c(15, 19, 6, '#fff'), c(25, 19, 6, '#fff'), eyes(15, 25, 19, 2.8), p('M20 22l-3 3 3 5 3-5z', '#ffc24d')]],
@@ -303,7 +521,7 @@ setInterval(() => {
     gone ||= Date.now() >= +el.dataset.until;
   }
   if (gone) render();
-}, 250);
+}, 500);
 
 // ---------- hero: live status, orbit map and crew ----------
 // Every sub-agent as its own tile, so names never collide however many there are.
@@ -313,13 +531,18 @@ function crew(s) {
   const running = list.filter((a) => a.status === 'running').length;
   return h('div', { class: 'crew-wrap' },
     h('h2', {}, icon('agent', 15), `Claude's crew · ${list.length}${running ? ` · ${running} working` : ''}`),
-    h('div', { class: 'crew', 'data-scroll': 'crew' }, list.map((a) => h('div', { class: `mate ${a.status}`, style: `--c:${a.who.color}`,
-      'data-tip': `${a.who.name}\n${a.description || a.type}\n${a.status} · ${modelName(a.model)}` },
+    h('div', { class: 'crew', 'data-scroll': 'crew' }, list.map((a) => {
+      // A finished sub-agent fades and shrinks as its countdown runs down (the delay is how far along it already is).
+      const until = leavesAt(a), fading = until && Date.now() < until;
+      return inn(h('div', { class: `mate ${a.status}${fading ? ' lv' : ''}`,
+        style: `--c:${a.who.color}${fading ? `;--lv:-${((LINGER - (until - Date.now())) / 1000).toFixed(2)}s` : ''}`,
+        'data-tip': `${a.who.name}\n${a.description || a.type}\n${a.status} · ${modelName(a.model)}` },
       avatar(a.who, STATUS[a.status][0], 46),
       h('b', { class: 'clip' }, a.who.name.split(' ')[0]),
       h('span', { class: 'model' }, modelName(a.model)),
-      h('span', { class: 'dim' }, a.status),
-      countdown(a)))));
+      watch(h('span', { class: 'dim' }, a.status), 'mst:' + a.id, a.status),
+      countdown(a)), 'pop', 'mate:' + a.id);
+    })));
 }
 
 const working = (s) => s.agents.filter((a) => a.status === 'running').length;
@@ -333,11 +556,21 @@ function orbit(s) {
   for (const [n, c] of Object.entries(s.toolCounts)) counts[kindOf(n)] = (counts[kindOf(n)] || 0) + c;
   const cx = 180, cy = 160;
   const at = (angle, rx, ry) => [cx + Math.cos(angle) * rx, cy + Math.sin(angle) * ry];
+  const fx = !RM.matches, t = Date.now() / 1000;
   const svg = g('svg', { viewBox: '0 0 360 324', role: 'img', 'aria-label': 'Map of Claude and its tools' },
-    g('circle', { cx, cy, r: 104, fill: 'none', stroke: 'var(--line)', 'stroke-dasharray': '2 6', class: busy ? 'spin' : null }),
-    g('circle', { cx, cy, r: 66, fill: 'none', stroke: 'var(--line)' }));
-  const link = (x, y, col, live) => svg.append(g('line', { x1: cx, y1: cy, x2: x, y2: y, stroke: col,
-    'stroke-width': live ? 2.5 : 1.2, opacity: live ? 1 : .3, class: live ? 'flow' : null }));
+    g('circle', { cx, cy, r: 104, fill: 'none', stroke: 'var(--line)', 'stroke-dasharray': '2 6', class: 'spin' + (busy ? ' fast' : '') }),
+    g('circle', { cx, cy, r: 66, fill: 'none', stroke: 'var(--line)', 'stroke-width': 2, 'stroke-dasharray': '1 7', class: 'spin-rev' }));
+  // A dot travelling along a path. The negative start time puts it where it would be now, so a redraw doesn't restart it.
+  const dot = (path, dur, col, r, op, off) => g('circle', { r, fill: col, opacity: op },
+    g('animateMotion', { path, dur: `${dur}s`, repeatCount: 'indefinite', begin: `${(-((t % dur) + off * dur)).toFixed(2)}s` }));
+  const link = (x, y, col, live) => {
+    svg.append(g('line', { x1: cx, y1: cy, x2: x, y2: y, stroke: col,
+      'stroke-width': live ? 2.5 : 1.2, opacity: live ? 1 : .3, class: live ? 'flow' : null }));
+    if (!fx) return;
+    const out = `M${cx},${cy}L${x},${y}`, back = `M${x},${y}L${cx},${cy}`;
+    // Working tools get two dots going out and one coming back; idle tools get none.
+    if (live) { for (let j = 0; j < 2; j++) svg.append(dot(out, 1.6, col, 3.2, 1, j / 2)); svg.append(dot(back, 2.4, '#fff', 2, .75, .5)); }
+  };
 
   const nodes = [];
   KINDS.forEach(([k, label], i) => {
@@ -346,18 +579,24 @@ function orbit(s) {
     link(x, y, color(k), live);
     // The Agents bubble counts sub-agents (working / used), not agent-related tool calls.
     const count = k === 'agent' ? `${s.agents.filter((a) => a.status === 'running').length}/${s.agents.length}` : counts[k] || 0;
-    nodes.push(g('g', { 'data-tip': k === 'agent' ? `Sub-agents active / used: ${count}` : `${label}: ${count} calls`, opacity: counts[k] || live ? 1 : .42 },
+    nodes.push(inn(g('g', { class: 'node-float', style: `--d:${i}`, color: color(k), 'data-tip': k === 'agent' ? `Sub-agents active / used: ${count}` : `${label}: ${count} calls`, opacity: counts[k] || live ? 1 : .42 },
       live ? g('circle', { cx: x, cy: y, r: 20, fill: 'none', stroke: color(k), 'stroke-width': 2, class: 'ring-pulse small' }) : null,
       g('circle', { cx: x, cy: y, r: 20, fill: 'var(--panel2)', stroke: color(k), 'stroke-width': 2 }),
       g('g', { color: color(k) }, icon(k, 18, { x: x - 9, y: y - 9 })),
-      g('text', { x, y: y + (y < cy ? -32 : 40), 'text-anchor': 'middle', fill: 'var(--dim)', 'font-size': 10 }, `${label} · ${count}`)));
+      g('text', { x, y: y + (y < cy ? -32 : 40), 'text-anchor': 'middle', fill: 'var(--dim)', 'font-size': 10 }, `${label} · ${count}`)), 'pop', 'onode:' + k));
   });
   svg.append(...nodes);
   svg.append(
     busy ? g('circle', { cx, cy, r: 36, fill: 'none', stroke: 'var(--accent)', 'stroke-width': 3, class: 'ring-pulse' }) : null,
-    g('circle', { cx, cy, r: 36, fill: 'var(--accent)' }),
+    g('circle', { cx, cy, r: 36, fill: 'var(--accent)', class: 'hub' + (busy ? ' busy' : '') }),
     g('text', { x: cx, y: cy + 2, 'text-anchor': 'middle', fill: '#121211', 'font-size': 15, 'font-weight': 700 }, 'Claude'),
     g('text', { x: cx, y: cy + 16, 'text-anchor': 'middle', fill: '#121211', 'font-size': 9 }, short(modelName(s.model), 14)));
+  // Every working sub-agent circles Claude in its own color.
+  if (fx) s.agents.filter((a) => a.status === 'running').slice(0, 10).forEach((a, i) => {
+    const R = i % 2 ? 104 : 66, D = (i % 2 ? 9 : 7) + i % 3, dir = i % 2 ? -1 : 1, a0 = i * 137.5 + (t % D) / D * 360 * dir;
+    svg.append(g('g', {}, g('circle', { cx: cx + R, cy, r: 5.5, fill: a.who.color, stroke: '#121211', 'stroke-width': 1.5, 'data-tip': `${a.who.name} is working` }),
+      g('animateTransform', { attributeName: 'transform', type: 'rotate', from: `${a0} ${cx} ${cy}`, to: `${a0 + 360 * dir} ${cx} ${cy}`, dur: `${D}s`, repeatCount: 'indefinite' })));
+  });
   return svg;
 }
 
@@ -369,45 +608,52 @@ function hero(s) {
     : n.state === 'waiting' ? 'Waiting for you' : 'Session not running';
   const since = n.state === 'tool' ? dur(Date.now() - n.calls[0].ts) : n.state === 'closed' ? `last activity ${clock(n.since)}` : dur(Date.now() - n.since);
   const running = s.agents.filter((a) => a.status === 'running').length;
-  return h('div', { class: 'panel hero' },
+  return inn(h('div', { class: 'panel hero' },
     h('div', { style: 'min-width:0' },
       h('h2', {}, icon('brain', 15), 'Right now'),
       h('div', { class: 'row', style: 'gap:14px' },
         h('span', { class: 'bigbrain' + (busy ? ' live' : ''), 'aria-hidden': 'true' }, icon('brain', 72, { 'stroke-width': 1.7 })),
-        h('div', { style: 'min-width:0' }, h('div', { class: 'state' }, title), h('div', { class: 'dim' }, since))),
+        h('div', { style: 'min-width:0' },
+          watch(h('div', { class: 'state' }, title, busy ? h('span', { class: 'dots', 'aria-hidden': 'true' }, [0, 1, 2].map((d) => h('i', { style: `--d:${d}` }))) : null), 'state', title),
+          h('div', { class: 'dim' }, since))),
       h('div', { class: 'wave' + (busy ? ' live' : ''), 'aria-hidden': 'true' },
         Array.from({ length: 32 }, (_, i) => h('i', { style: `animation-delay:calc(var(--phase) - ${((i * 7) % 12) / 10}s)` }))),
-      (n.calls || []).map((c) => h('div', { class: 'callrow', style: `--c:${color(kindOf(c.name))}` },
-        h('b', {}, toolName(c.name)), h('div', { class: 'mono dim clip' }, c.note || c.summary))),
+      (n.calls || []).map((c) => inn(h('div', { class: 'callrow', style: `--c:${color(kindOf(c.name))}` },
+        h('b', {}, toolName(c.name)), h('div', { class: 'mono dim clip' }, c.note || c.summary)), 'slide', 'call:' + c.name + c.ts)),
       h('div', {},
         [['brain', s.model && modelName(s.model)], ['chart', s.effort && `effort ${s.effort}`], ['check', s.permissionMode && `${s.permissionMode} mode`],
           ['agent', running && `${running} sub-agent${running > 1 ? 's' : ''} running`]]
-          .filter((c) => c[1]).map(([i, text]) => h('span', { class: 'chip' }, icon(i, 13), text)))),
-    orbit(s), crew(s));
+          .filter((c) => c[1]).map(([i, text]) => inn(h('span', { class: 'chip' }, icon(i, 13), text), 'pop', 'chip:' + text)))),
+    orbit(s), crew(s)), 'rise', 'hero');
 }
 
 // ---------- charts ----------
-function spark(values, col) {
+function spark(values, col, key) {
   if (values.length < 2) return null;
   const max = Math.max(1, ...values);
   const pts = values.map((v, i) => `${(i / (values.length - 1) * 100).toFixed(1)},${(28 - v / max * 26).toFixed(1)}`).join(' ');
-  return g('svg', { class: 'spark', viewBox: '0 0 100 30', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
+  const endY = 28 - values.at(-1) / max * 26;
+  return [inn(g('svg', { class: 'spark', viewBox: '0 0 100 30', preserveAspectRatio: 'none', 'aria-hidden': 'true' },
     g('polygon', { points: `0,30 ${pts} 100,30`, fill: col, opacity: .18 }),
-    g('polyline', { points: pts, fill: 'none', stroke: col, 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' }));
+    g('polyline', { points: pts, fill: 'none', stroke: col, 'stroke-width': 1.5, 'vector-effect': 'non-scaling-stroke' })), 'growx', 'spark:' + key),
+  h('i', { class: 'sdot', style: `--c:${col};top:${(10 + endY / 30 * 26 - 3.5).toFixed(1)}px` })];
 }
 
 function stats(s) {
-  const card = (ico, col, value, label, extra) => h('div', { class: 'stat', style: `--c:${col}` },
-    h('span', { class: 'ico' }, icon(ico, 17)), extra, h('b', {}, value), h('span', { class: 'label' }, label));
+  let n = 0;
+  // A string value flashes when it changes; an element (a counting number, or a clock) is used as it is.
+  const card = (ico, col, value, label, extra) => inn(h('div', { class: 'stat', style: `--c:${col};--i:${n++}` },
+    h('span', { class: 'ico' }, icon(ico, 17)), extra, value instanceof Node ? value : watch(h('b', {}, value), 'stat:' + label, value),
+    h('span', { class: 'label' }, label)), 'pop', 'stat:' + label);
   const tools = Object.values(s.toolCounts).reduce((a, b) => a + b, 0);
   return h('div', { class: 'stats' },
-    card('brain', color('other'), num(s.contextTokens), 'tokens in context', spark(s.history.map((p) => p.context), color('other'))),
-    card('text', color('read'), num(s.tokens.output), 'output tokens', spark(s.history.map((p) => p.output), color('read'))),
-    card('other', color('cmd'), tools, 'tool calls'),
+    card('brain', color('other'), counter('ctx', s.contextTokens, num), 'tokens in context', spark(s.history.map((p) => p.context), color('other'), 'ctx')),
+    card('text', color('read'), counter('out', s.tokens.output, num), 'output tokens', spark(s.history.map((p) => p.output), color('read'), 'out')),
+    card('other', color('cmd'), counter('tools', tools), 'tool calls'),
     card('agent', color('agent'), `${s.agents.filter((a) => a.status === 'running').length} / ${s.agents.length}`, 'sub-agents active'),
-    card('user', 'var(--accent)', s.turns, 'messages from you'),
-    card('system', s.errors ? 'var(--bad)' : 'var(--good)', s.errors, 'tool errors'),
-    card('clock', color('web'), dur((s.live ? Date.now() : s.lastTs) - s.startTs), 'session length'));
+    card('user', 'var(--accent)', counter('turns', s.turns), 'messages from you'),
+    card('system', s.errors ? 'var(--bad)' : 'var(--good)', counter('errs', s.errors), 'tool errors'),
+    card('clock', color('web'), h('b', {}, dur((s.live ? Date.now() : s.lastTs) - s.startTs)), 'session length'));
 }
 
 // Stacked bars: tool calls over time, by kind.
@@ -432,11 +678,13 @@ function timeline(s) {
       if (!b[k]) continue;
       const height = b[k] / max * 96;
       y -= height;
-      svg.append(g('rect', { x: i * 10 + 1.5, y: y + .7, width: 7, height: Math.max(1, height - 1.4), rx: 1.5, fill: color(k) }));
+      svg.append(inn(g('rect', { x: i * 10 + 1.5, y: y + .7, width: 7, height: Math.max(1, height - 1.4), rx: 1.5, fill: color(k), class: 'tb',
+        style: `animation-delay:calc(var(--phase) - ${(i * .09).toFixed(2)}s)` }), 'growy', `tb:${i}:${k}`));
     }
     svg.append(g('rect', { x: i * 10, y: 0, width: 10, height: 100, fill: 'transparent', 'data-tip': tip }));
   });
-  return panel('chart', 'Tool activity over time', h('div', { class: 'dim', style: 'font-size:11px' }, `peak ${max} calls per bar`), svg,
+  return panel('chart', 'Tool activity over time', h('div', { class: 'dim', style: 'font-size:11px' }, `peak ${max} calls per bar`),
+    h('div', { class: 'chartbox' }, svg, h('div', { class: 'scan' })),
     h('div', { class: 'axis' }, h('span', {}, clock(from)), h('span', {}, clock(to))),
     h('div', { class: 'legend' }, KINDS.map(([k, label]) => h('span', {}, h('i', { style: `background:${color(k)}` }), label))));
 }
@@ -448,14 +696,16 @@ function contextChart(s) {
   const x = (i) => i / (v.length - 1) * w, y = (n) => 98 - n / max * 92;
   const pts = v.map((n, i) => `${x(i).toFixed(1)},${y(n).toFixed(1)}`).join(' ');
   return panel('brain', 'Context growth', h('div', { class: 'dim', style: 'font-size:11px' }, `peak ${num(max)} tokens`),
-    g('svg', { class: 'chart', viewBox: `0 0 ${w} 100`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Context size after each reply' },
-      g('defs', {}, g('linearGradient', { id: 'fade', x1: 0, y1: 0, x2: 0, y2: 1 },
-        g('stop', { offset: 0, 'stop-color': '#9887ef', 'stop-opacity': .5 }), g('stop', { offset: 1, 'stop-color': '#9887ef', 'stop-opacity': 0 }))),
-      [25, 50, 75].map((n) => g('line', { x1: 0, x2: w, y1: n, y2: n, stroke: 'var(--line)', 'vector-effect': 'non-scaling-stroke' })),
-      g('polygon', { points: `0,100 ${pts} ${w},100`, fill: 'url(#fade)' }),
-      g('polyline', { points: pts, fill: 'none', stroke: color('other'), 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' }),
-      v.map((n, i) => g('rect', { x: x(i) - w / v.length / 2, y: 0, width: w / v.length, height: 100, fill: 'transparent',
-        'data-tip': `Reply ${i + 1}: ${num(n)} tokens in context` }))),
+    h('div', { class: 'chartbox' },
+      g('svg', { class: 'chart', viewBox: `0 0 ${w} 100`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Context size after each reply' },
+        g('defs', {}, g('linearGradient', { id: 'fade', x1: 0, y1: 0, x2: 0, y2: 1 },
+          g('stop', { offset: 0, 'stop-color': '#9887ef', 'stop-opacity': .5 }), g('stop', { offset: 1, 'stop-color': '#9887ef', 'stop-opacity': 0 }))),
+        [25, 50, 75].map((n) => g('line', { x1: 0, x2: w, y1: n, y2: n, stroke: 'var(--line)', 'vector-effect': 'non-scaling-stroke' })),
+        inn(g('g', {}, g('polygon', { points: `0,100 ${pts} ${w},100`, fill: 'url(#fade)' }),
+          g('polyline', { points: pts, fill: 'none', stroke: color('other'), 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' })), 'growx', 'ctxline'),
+        v.map((n, i) => g('rect', { x: x(i) - w / v.length / 2, y: 0, width: w / v.length, height: 100, fill: 'transparent',
+          'data-tip': `Reply ${i + 1}: ${num(n)} tokens in context` }))),
+      h('div', { class: 'scan' }), h('i', { class: 'enddot', style: `top:calc(${y(v.at(-1)).toFixed(1)}% - 4px)` })),
     h('div', { class: 'axis' }, h('span', {}, 'first reply shown'), h('span', {}, `now: ${num(v.at(-1))}`)));
 }
 
@@ -463,17 +713,20 @@ function contextChart(s) {
 function donut(parts, big, small) {
   const total = parts.reduce((a, p) => a + p.value, 0) || 1;
   let done = 0;
-  return g('svg', { viewBox: '0 0 42 42', role: 'img', 'aria-label': `${small}: ${big}` },
-    g('circle', { cx: 21, cy: 21, r: 15.915, fill: 'none', stroke: 'var(--panel2)', 'stroke-width': 5 }),
-    parts.filter((p) => p.value).map((p) => {
-      const pct = p.value / total * 100;
-      const el = g('circle', { cx: 21, cy: 21, r: 15.915, fill: 'none', stroke: p.color, 'stroke-width': 5, 'data-tip': p.tip || null,
-        'stroke-dasharray': `${Math.max(.3, pct - .8)} ${100 - Math.max(.3, pct - .8)}`, 'stroke-dashoffset': 25 - done });
-      done += pct;
-      return el;
-    }),
-    g('text', { x: 21, y: 21.5, 'text-anchor': 'middle', fill: 'var(--text)', 'font-size': 7, 'font-weight': 700 }, big),
-    g('text', { x: 21, y: 26, 'text-anchor': 'middle', fill: 'var(--dim)', 'font-size': 3 }, small));
+  return inn(g('svg', { viewBox: '0 0 42 42', role: 'img', 'aria-label': `${small}: ${big}` },
+    // The ring turns slowly and a light runs round it.
+    g('g', { class: 'ringspin' },
+      g('circle', { cx: 21, cy: 21, r: 15.915, fill: 'none', stroke: 'var(--panel2)', 'stroke-width': 5 }),
+      parts.filter((p) => p.value).map((p) => {
+        const pct = p.value / total * 100;
+        const el = g('circle', { cx: 21, cy: 21, r: 15.915, fill: 'none', stroke: p.color, 'stroke-width': 5, 'data-tip': p.tip || null,
+          'stroke-dasharray': `${Math.max(.3, pct - .8)} ${100 - Math.max(.3, pct - .8)}`, 'stroke-dashoffset': 25 - done });
+        done += pct;
+        return el;
+      })),
+    g('circle', { cx: 21, cy: 21, r: 15.915, fill: 'none', stroke: '#fff', 'stroke-width': 5, opacity: .3, 'stroke-dasharray': '4 96', class: 'tracer' }),
+    watch(g('text', { x: 21, y: 21.5, 'text-anchor': 'middle', fill: 'var(--text)', 'font-size': 7, 'font-weight': 700 }, big), 'donut:' + small, big),
+    g('text', { x: 21, y: 26, 'text-anchor': 'middle', fill: 'var(--dim)', 'font-size': 3 }, small)), 'sweep', 'donut:' + small);
 }
 
 function tokenPanel(s) {
@@ -493,9 +746,10 @@ function toolPanel(s) {
   const rows = Object.entries(s.toolCounts).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...rows.map((r) => r[1]));
   return panel('other', 'Tools used', h('div', { class: 'scroll', 'data-scroll': 'tools', style: 'max-height:190px' }, rows.length
-    ? rows.map(([n, c]) => h('div', { class: 'bar', style: `--c:${color(kindOf(n))}`, 'data-tip': `${toolName(n)}: ${c} calls` },
+    ? rows.map(([n, c], idx) => h('div', { class: 'bar', style: `--c:${color(kindOf(n))}`, 'data-tip': `${toolName(n)}: ${c} calls` },
       h('span', { style: 'color:var(--c)' }, icon(kindOf(n), 15)), h('span', { class: 'clip' }, toolName(n)),
-      h('span', {}, h('i', { style: `width:${c / max * 100}%` })), h('span', { class: 'dim' }, String(c))))
+      h('span', {}, grown(inn(h('i', { style: `width:${c / max * 100}%;--i:${idx}` }), 'growx', 'bar:' + n), 'bar:' + n, c / max * 100)),
+      watch(h('span', { class: 'dim' }, String(c)), 'bn:' + n, c)))
     : h('div', { class: 'empty' }, 'No tool calls yet.')));
 }
 
@@ -505,8 +759,9 @@ function planPanel(s) {
   return panel('check', 'Task progress', h('div', { class: 'plan-wrap' },
     donut([{ value: done, color: 'var(--good)' }, { value: s.plan.length - done, color: 'var(--line)' }],
       `${done}/${s.plan.length}`, 'done'),
-    h('div', { class: 'plan' }, s.plan.map((p) => h('div', { class: p.status },
-      icon({ completed: 'check', in_progress: 'play' }[p.status] || 'todo'), h('span', {}, p.content))))));
+    h('div', { class: 'plan' }, s.plan.map((p) => inn(h('div', { class: p.status },
+      icon({ completed: 'check', in_progress: 'play' }[p.status] || 'todo'), h('span', {}, p.content)),
+    p.status === 'completed' ? 'pop' : 'slide', 'plan:' + p.content + p.status)))));
 }
 
 // ---------- events and agents ----------
@@ -519,21 +774,21 @@ function toolEvent(e, key) {
     h('span', { class: 'mono clip dim', style: 'flex:1 1 0' }, e.summary.replace(/\s+/g, ' ')),
     e.isError ? h('span', { style: 'color:var(--bad)' }, '✕ error') : null,
     h('span', { class: 'dim mono', title: clock(e.ts) }, e.done ? dur(e.endTs - e.ts) : 'running…'));
-  return h('div', { class: 'ev' + (e.done ? '' : ' pending') }, node(k, e.isError ? 'var(--bad)' : color(k)),
+  return inn(h('div', { class: 'ev' + (e.done ? '' : ' pending') }, node(k, e.isError ? 'var(--bad)' : color(k)),
     h('div', { class: 'card' }, fold(key + e.id, head,
       e.note ? h('div', { class: 'dim' }, e.note) : null,
       h('div', { class: 'who' }, clock(e.ts)),
       h('pre', { 'data-scroll': key + e.id + 'in' }, e.input),
-      e.done ? h('pre', { 'data-scroll': key + e.id + 'out' }, e.result || '(no output)') : null)));
+      e.done ? h('pre', { 'data-scroll': key + e.id + 'out' }, e.result || '(no output)') : null))), 'slide', key + e.id);
 }
 
 function event(e, key) {
   if (e.kind === 'tool') return toolEvent(e, key);
   const [who, col] = { user: ['You', 'var(--accent)'], text: ['Claude', color('read')], system: ['System', 'var(--busy)'],
     thinking: ['Thinking', 'var(--dim)'] }[e.kind];
-  return h('div', { class: `ev ${e.kind}`, style: `--c:${col}` }, node(e.kind, col),
+  return inn(h('div', { class: `ev ${e.kind}`, style: `--c:${col}` }, node(e.kind, col),
     h('div', { class: 'card' }, h('div', { class: 'who' }, `${who}${e.voice ? ' (voice)' : ''}${e.ms ? ' · ' + dur(e.ms) : ''} · ${clock(e.ts)}`),
-      e.text ? h('div', { class: 'body' + (e.kind === 'thinking' ? ' dim' : '') }, e.text) : null));
+      e.text ? h('div', { class: 'body' + (e.kind === 'thinking' ? ' dim' : '') }, e.text) : null)), 'slide', key + (e.id ?? e.ts) + e.kind);
 }
 
 function agentCard(a) {
@@ -543,11 +798,11 @@ function agentCard(a) {
     ? a.doing.calls.map((c) => `${toolName(c.name)}: ${c.note || c.summary}`).join(' | ') : 'Thinking / writing…');
   const kinds = {};
   for (const [n, c] of Object.entries(a.toolCounts)) kinds[kindOf(n)] = (kinds[kindOf(n)] || 0) + c;
-  return h('div', { class: `agent ${a.status}`, style: `--c:${a.who.color}` },
+  return inn(h('div', { class: `agent ${a.status}`, style: `--c:${a.who.color}` },
     h('div', { class: 'row' }, avatar(a.who, col, 44),
       h('div', { style: 'min-width:0' }, h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' }, h('b', { style: `color:${a.who.color}` }, a.who.name), h('span', { class: 'model', title: a.model }, modelName(a.model))), h('div', { class: 'clip' }, a.description || a.id)),
       h('span', { class: 'spacer' }),
-      h('div', { style: 'display:flex;flex-direction:column;align-items:flex-end;gap:3px' }, h('span', { class: 'badge' }, icon(ico, 13), a.status), countdown(a))),
+      h('div', { style: 'display:flex;flex-direction:column;align-items:flex-end;gap:3px' }, watch(h('span', { class: 'badge' }, icon(ico, 13), a.status), 'badge:' + a.id, a.status), countdown(a))),
     h('div', { class: 'dim', style: 'margin-top:5px' }, [a.type, a.group, a.depth > 1 ? `depth ${a.depth}` : ''].filter(Boolean).join(' · ')),
     h('div', {}, `${dur((a.endTs || Date.now()) - a.startTs)} · ${tools} tool calls · ${num(a.tokens.output)} out · ${num(a.contextTokens)} context${a.errors ? ` · ${a.errors} errors` : ''}`),
     tools ? h('div', { style: 'display:flex;gap:2px;height:7px;margin-top:6px' }, KINDS.filter(([k]) => kinds[k]).map(([k, label]) =>
@@ -556,7 +811,7 @@ function agentCard(a) {
     fold('p' + a.id, h('span', { class: 'dim' }, '▸ Task it was given'), h('pre', {}, a.prompt || '(none)')),
     fold('t' + a.id, h('span', { class: 'dim' }, `▸ Everything it did (${a.events.length})`),
       h('div', { class: 'scroll', 'data-scroll': 't' + a.id }, a.events.map((e) => event(e, a.id)))),
-    a.report ? fold('r' + a.id, h('span', { class: 'dim' }, '▸ Final report'), h('pre', {}, a.report)) : null);
+    a.report ? fold('r' + a.id, h('span', { class: 'dim' }, '▸ Final report'), h('pre', {}, a.report)) : null), 'rise', 'agent:' + a.id);
 }
 
 // When each sub-agent ran, on one shared time axis.
@@ -567,8 +822,11 @@ function gantt(agents) {
   const from = Math.min(...list.map((a) => a.startTs)), span = Math.max(1000, Math.max(...list.map(end)) - from);
   return h('div', { class: 'gantt' }, list.map((a) => [
     h('span', { class: 'row', style: 'gap:6px' }, avatar(a.who, STATUS[a.status][0], 24), h('b', { style: `color:${a.who.color}` }, a.who.name.split(' ')[0]), h('span', { class: 'model' }, modelName(a.model)), h('span', { class: 'clip dim' }, a.description || a.type)),
-    h('div', { class: 'track' }, h('i', { style: `--c:${a.who.color};left:${(a.startTs - from) / span * 99}%;width:${(end(a) - a.startTs) / span * 100}%;max-width:${100 - (a.startTs - from) / span * 99}%`,
-      'data-tip': `${a.who.name}\n${a.description || a.type}\n${a.status} · ${dur(end(a) - a.startTs)}` }))]));
+    h('div', { class: 'track' }, (() => {
+      const left = (a.startTs - from) / span * 99, width = (end(a) - a.startTs) / span * 100;
+      return grown(inn(h('i', { class: a.status === 'running' ? 'run' : null, style: `--c:${a.who.color};left:${left}%;width:${width}%;max-width:${100 - left}%`,
+        'data-tip': `${a.who.name}\n${a.description || a.type}\n${a.status} · ${dur(end(a) - a.startTs)}` }), 'growx', 'gantt:' + a.id), 'gantt:' + a.id, width, left);
+    })())]));
 }
 
 function agentPanel(s) {
@@ -657,7 +915,84 @@ function render() {
   for (const el of main.querySelectorAll('[data-scroll]')) if (scroll.has(el.dataset.scroll)) el.scrollTop = scroll.get(el.dataset.scroll);
   window.scrollTo(0, y);
   if (typing) { const box = document.getElementById('search'); box.focus(); box.setSelectionRange(...typing); }
+  busyNow = s.status === 'busy';
+  enter(main); flashes(main); slides(main); runTweens();
+  heartbeat();
 }
+
+// A light runs across the top edge on every refresh.
+function heartbeat() {
+  const b = document.getElementById('beat');
+  if (!b || RM.matches) return;
+  b.animate([{ left: 0, width: 0, opacity: 1 }, { left: '40%', width: '35%', opacity: 1, offset: .5 }, { left: '100%', width: 0, opacity: 0 }],
+    { duration: busyNow ? 900 : 1500, easing: 'ease-in-out' });
+}
+
+// A ring spreads from every click.
+document.addEventListener('pointerdown', (e) => {
+  if (RM.matches) return;
+  const r = document.createElement('div');
+  r.className = 'ripple';
+  r.style.left = e.clientX - 35 + 'px'; r.style.top = e.clientY - 35 + 'px';
+  document.body.append(r);
+  r.animate([{ transform: 'scale(.1)', opacity: .9 }, { transform: 'scale(1.6)', opacity: 0 }], { duration: 600, easing: 'ease-out' }).onfinish = () => r.remove();
+});
+// The glow under the pointer on a panel.
+document.addEventListener('pointermove', (e) => {
+  const p = e.target.closest?.('.panel');
+  if (!p) return;
+  glowAt = [p, e.clientX, e.clientY];
+  if (!glowQueued) { glowQueued = true; requestAnimationFrame(() => {   // at most once a frame
+    glowQueued = false;
+    const [q, x, y] = glowAt, b = q.getBoundingClientRect();
+    q.style.setProperty('--mx', x - b.left + 'px'); q.style.setProperty('--my', y - b.top + 'px');
+  }); }
+});
+let glowAt, glowQueued = false;
+
+// Background: drifting points that join up. Faster and brighter while Claude is working. Costs nothing when the tab is hidden.
+(() => {
+  const cv = document.getElementById('bg'), cx = cv.getContext('2d');
+  let W = 0, H = 0, pts = [], last = 0;
+  const size = () => {
+    // Half resolution is plenty for faint dots, and the browser stretches it for free.
+    W = innerWidth; H = innerHeight; cv.width = W / 2; cv.height = H / 2; cx.setTransform(.5, 0, 0, .5, 0, 0);
+    const n = Math.min(22, Math.round(W * H / 70000));
+    while (pts.length < n) pts.push({ x: Math.random() * W, y: Math.random() * H, a: Math.random() * 6.28, s: .15 + Math.random() * .35, p: Math.random() * 6.28 });
+    pts.length = n;
+  };
+  addEventListener('resize', size); size();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    // 15 frames a second while Claude works, 6 while idle, none while the tab or window is in the background.
+    if (document.hidden || document.body.classList.contains('away') || RM.matches || now - last < (busyNow ? 42 : 100)) return;
+    const dt = Math.min(12, (now - last) / 16.7); last = now;
+    const k = busyNow ? 2 : 1;
+    cx.clearRect(0, 0, W, H);
+    for (const p of pts) {
+      p.a += Math.sin(now / 3000 + p.p) * .01 * dt;
+      p.x += Math.cos(p.a) * p.s * k * dt; p.y += Math.sin(p.a) * p.s * k * dt;
+      if (p.x < -20) p.x = W + 20; else if (p.x > W + 20) p.x = -20;
+      if (p.y < -20) p.y = H + 20; else if (p.y > H + 20) p.y = -20;
+    }
+    const maxD = busyNow ? 170 : 130;
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i];
+      for (let j = i + 1; j < pts.length; j++) {
+        const b = pts[j], d = Math.hypot(a.x - b.x, a.y - b.y);
+        if (d < maxD) { cx.strokeStyle = `rgba(224,122,85,${(1 - d / maxD) * (busyNow ? .28 : .14)})`; cx.beginPath(); cx.moveTo(a.x, a.y); cx.lineTo(b.x, b.y); cx.stroke(); }
+      }
+      const tw = .5 + .5 * Math.sin(now / 700 + a.p);
+      cx.fillStyle = `rgba(199,155,255,${.2 + tw * (busyNow ? .5 : .3)})`;
+      cx.beginPath(); cx.arc(a.x, a.y, 1.4 + tw * 1.2, 0, 6.283); cx.fill();
+    }
+  }
+  requestAnimationFrame(frame);
+  // Pause every looping animation only while the page is really hidden (another tab, minimised).
+  // Clicking elsewhere must not stop it: the dashboard is meant to be watched beside other windows.
+  const away = () => document.body.classList.toggle('away', document.hidden);
+  document.addEventListener('visibilitychange', () => { away(); if (!document.hidden) poll(); });  // catch up at once when it comes back
+})();
 
 // Hover details for anything with data-tip.
 const tip = document.getElementById('tip');
@@ -686,10 +1021,12 @@ async function poll() {
     const changed = res.status !== 204;
     const data = changed ? await res.json() : state;
     if (asked !== sessionId) return;
-    // Redraw when something changed, or to keep the timers moving.
-    if ((changed || data?.session?.live) && !pressed && !String(getSelection())) {
+    // Redraw when something changed. If nothing did, only redraw (at most every 10 s) to keep running timers moving.
+    const timers = !changed && data?.session?.live && data.session.status === 'busy' && Date.now() - lastDraw > 10000;
+    if ((changed || timers) && !pressed && !String(getSelection())) {
       state = data;
       if (changed) have = res.headers.get('X-State');
+      lastDraw = Date.now();
       render();
     }
     document.getElementById('conn').textContent = 'updated ' + new Date().toLocaleTimeString();
@@ -701,7 +1038,7 @@ async function poll() {
 document.getElementById('picker').onchange = (e) => {
   sessionId = e.target.value;
   history.replaceState(null, '', sessionId ? '?session=' + encodeURIComponent(sessionId) : '/');
-  open.clear(); have = ''; e.target.blur(); poll();
+  open.clear(); resetMotion(); have = ''; e.target.blur(); poll();
 };
 document.getElementById('pause').onclick = (e) => {
   paused = !paused;
@@ -753,7 +1090,8 @@ function showStopped(standbyMs) {
 document.getElementById('restart').onclick = () => location.reload();
 (async function loop() {
   if (!paused) await poll();
-  setTimeout(loop, 2000);
+  // Check less often when nobody is looking.
+  setTimeout(loop, document.hidden ? 10000 : 2000);
 })();
 </script>
 </body>
