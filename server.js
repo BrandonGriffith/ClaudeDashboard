@@ -15,8 +15,10 @@ const os = require('os');
 const APP = 'claude-dashboard';
 const HOST = '127.0.0.1';
 // An uncommon port, so projects don't usually collide with it. If it is taken, the next free one is used.
-const FIRST_PORT = Number(process.env.DASHBOARD_PORT) || 47474;
-const PORTS = Array.from({ length: 20 }, (_, i) => FIRST_PORT + i);
+const FIRST_PORT = Number(process.env.DASHBOARD_PORT) || 17474;
+// 47474 is only the fallback: WSL (mirrored networking) reserves that whole block, seen 2026-12-14,
+// and trying each port there before moving on made starting slow.
+const PORTS = [FIRST_PORT, 47474].flatMap((first) => Array.from({ length: 20 }, (_, i) => first + i));
 let port = FIRST_PORT;
 // A page can't start a stopped program, so "shut down" first goes to standby: it reads nothing and
 // only waits for the Restart button. After this long it exits for good.
@@ -547,7 +549,7 @@ async function main() {
       if (e.code !== 'EADDRINUSE' && e.code !== 'EACCES') throw e;
     }
   }
-  console.error(`No free port between ${PORTS[0]} and ${PORTS.at(-1)}.`);
+  console.error(`No free port among ${PORTS.length} tried, starting at ${PORTS[0]}.`);
   process.exitCode = 1;
 }
 
