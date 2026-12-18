@@ -82,7 +82,18 @@ function readLog(file) {
     s.rest = Buffer.from(data);
   }
   s.mtime = st.mtimeMs;
+  s.used = Date.now();
   return s;
+}
+
+// A parsed log can hold tens of megabytes. Logs nobody has looked at for 10 minutes (another session picked
+// once, sub-agents of a session no longer shown) are let go; they are read again if they are wanted later.
+const FORGET_MS = 10 * 60 * 1000;
+let lastSweep = 0;
+function forgetOldLogs(now) {
+  if (now - lastSweep < 60 * 1000) return;
+  lastSweep = now;
+  for (const [file, s] of logs) if (now - s.used > FORGET_MS) logs.delete(file);
 }
 
 function addEvent(s, ev) {
@@ -347,9 +358,9 @@ function findAgentLogs(dir, out = []) {
   return out;
 }
 
-function agentsFor(t, main, alive) {
+function agentsFor(t, main, alive, files) {
   const dir = path.join(path.dirname(t.file), t.id, 'subagents');
-  return findAgentLogs(dir).map((file) => {
+  return files.map((file) => {
     const s = readLog(file);
     if (!s) return null;
     const meta = readJson(file.replace(/\.jsonl$/, '.meta.json')) || {};
@@ -410,9 +421,13 @@ function stateResponse(id) {
     t && statSafe(t.file)?.size,
     agentFiles.map((f) => [f, statSafe(f)?.size, statSafe(f.replace(/\.jsonl$/, '.meta.json'))?.mtimeMs]),
   ]);
+  // The logs on screen count as looked at even when the saved answer is reused.
+  const now = Date.now();
+  for (const f of [t?.file, ...agentFiles]) { const s = logs.get(f); if (s) s.used = now; }
+  forgetOldLogs(now);
   const cached = replies.get(id);
   if (cached?.key === key) return cached;
-  const body = JSON.stringify(sessionState(t, live, transcripts));
+  const body = JSON.stringify(sessionState(t, live, transcripts, agentFiles));
   const answer = { key, body, tag: crypto.createHash('sha1').update(body).digest('hex') };
   if (replies.size > 8) replies.clear();
   replies.set(id, answer);
@@ -420,13 +435,13 @@ function stateResponse(id) {
 }
 
 // A session that was asked for is never swapped for a different one.
-function sessionState(t, live, transcripts) {
+function sessionState(t, live, transcripts, agentFiles) {
   const sessions = sessionList(transcripts, live);
   if (!t) return { sessions, session: null };
 
   const s = readLog(t.file);
   const info = live.get(t.id);
-  const agents = agentsFor(t, s, !!info);
+  const agents = agentsFor(t, s, !!info, agentFiles);
   let now = activity(s);
   if (!info) now = { state: 'closed', since: s.lastTs };
   else if (info.status === 'idle') now = { state: 'waiting', since: s.lastTs };
@@ -479,6 +494,11 @@ const server = http.createServer((req, res) => {
       'Content-Type': type,
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
+      // No other website may show the dashboard inside its own page (where it could trick a click on
+      // Shut down), and following a link from it tells the other site nothing.
+      'X-Frame-Options': 'DENY',
+      'Content-Security-Policy': "frame-ancestors 'none'",
+      'Referrer-Policy': 'no-referrer',
       ...extra,
     });
     res.end(body);

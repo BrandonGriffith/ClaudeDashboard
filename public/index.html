@@ -537,7 +537,8 @@ function countdown(a) {
   return h('span', { class: 'leaving', 'data-until': until }, `removing ${secondsLeft(until)}`);
 }
 // A running time ("12s", "3m 5s") that keeps counting by itself, so a panel never has to be rebuilt just to move a clock.
-const since = (from, tag = 'span', attrs = {}) => h(tag, { ...attrs, 'data-from': from }, dur(Date.now() - from));
+// With no start time (a log with no timestamps yet) it shows nothing instead of "NaNh NaNm".
+const since = (from, tag = 'span', attrs = {}) => from ? h(tag, { ...attrs, 'data-from': from }, dur(Date.now() - from)) : h(tag, attrs, '–');
 setInterval(() => {
   const now = Date.now();
   for (const el of document.querySelectorAll('[data-from]')) {
@@ -915,7 +916,10 @@ function side(s) {
 
 function render() {
   const picker = document.getElementById('picker');
-  if (document.activeElement !== picker) {
+  // Rebuilt only when the list of sessions changed (not on every update), and never while it is open.
+  const pickSig = JSON.stringify([sessionId, state.sessions.map((x) => [x.id, x.live, x.title, x.mtime])]);
+  if (document.activeElement !== picker && pickSig !== lastPick) {
+    lastPick = pickSig;
     picker.replaceChildren(
       h('option', { value: '' }, 'Follow the most recent session'),
       ...state.sessions.map((x) => h('option', { value: x.id }, `${x.live ? '● ' : ''}${x.title} — ${new Date(x.mtime).toLocaleString()}`)));
@@ -996,7 +1000,7 @@ function render() {
   heartbeat();
 }
 const parts = new Map();
-let layout = null, layoutFor = null;
+let layout = null, layoutFor = null, lastPick = '';
 
 // A light runs across the top edge on every refresh.
 function heartbeat() {
@@ -1078,10 +1082,11 @@ async function poll() {
   if (stopped) return;
   const asked = sessionId;
   try {
-    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}`);
+    // A request that hangs is given up after 10 s, so one stuck answer can't stop updates for good.
+    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}`, { signal: AbortSignal.timeout(10000) });
     if (stopped) return; // the Shut down button got there first
     if (res.status === 503) return showStopped(+res.headers.get('X-Standby-Ms')); // shut down from another tab
-    if (!res.ok) throw new Error(res.status);
+    if (!res.ok) { document.getElementById('conn').textContent = `server error (${res.status})`; return; }
     const changed = res.status !== 204;
     const data = changed ? await res.json() : state;
     if (asked !== sessionId) return;
