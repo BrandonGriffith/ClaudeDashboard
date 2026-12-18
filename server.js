@@ -301,24 +301,27 @@ function allTranscripts() {
   return out.filter((t, i) => out.findIndex((x) => x.id === t.id) === i);
 }
 
-const titles = new Map(); // id -> title, for the picker
+// id -> { title, mtime }, for the picker. A session with no title yet is only looked at again once its log
+// changes, instead of reading the start of its log on every refresh.
+const titles = new Map();
 function titleOf(t) {
-  if (titles.has(t.id)) return titles.get(t.id);
+  const known = titles.get(t.id);
+  if (known && (known.title || known.mtime === t.mtime)) return known.title || t.id.slice(0, 8);
   const custom = readJson(path.join(path.dirname(t.file), t.id, 'custom-title.json'));
   let title = custom?.customTitle || custom?.title;
   if (!title) {
     try {
       const fd = fs.openSync(t.file, 'r');
       const buf = Buffer.alloc(200000);
-      const n = fs.readSync(fd, buf, 0, buf.length, 0);
-      fs.closeSync(fd);
+      let n;
+      try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
       const head = buf.toString('utf8', 0, n);
       const m = head.match(/"customTitle":("(?:[^"\\]|\\.)*")/) ||
         head.match(/"lastPrompt":("(?:[^"\\]|\\.)*")/);
       if (m) title = clip(JSON.parse(m[1]), 60);
     } catch { /* no title */ }
   }
-  if (title) titles.set(t.id, title);
+  titles.set(t.id, { title, mtime: t.mtime });
   return title || t.id.slice(0, 8);
 }
 
@@ -393,11 +396,31 @@ function activity(s) {
   return { state: 'thinking', since: s.lastTs };
 }
 
-function sessionState(id) {
+// The page asks every 2 seconds, but the logs usually haven't changed. Building the whole answer (often half a
+// megabyte) just to find it is the same costs the processor for nothing, so it is kept and reused until a log
+// file, a running session or the minute changes (a sub-agent counts as running for 10 minutes after its last line).
+const replies = new Map(); // session asked for -> { key, body, tag }
+function stateResponse(id) {
   const live = liveSessions();
   const transcripts = allTranscripts();
-  // A session that was asked for is never swapped for a different one.
   const t = id ? transcripts.find((x) => x.id === id) : transcripts[0];
+  const agentFiles = t ? findAgentLogs(path.join(path.dirname(t.file), t.id, 'subagents')) : [];
+  const key = JSON.stringify([
+    Math.floor(Date.now() / 60000), [...live], transcripts.slice(0, 40).map((x) => [x.id, x.mtime]),
+    t && statSafe(t.file)?.size,
+    agentFiles.map((f) => [f, statSafe(f)?.size, statSafe(f.replace(/\.jsonl$/, '.meta.json'))?.mtimeMs]),
+  ]);
+  const cached = replies.get(id);
+  if (cached?.key === key) return cached;
+  const body = JSON.stringify(sessionState(t, live, transcripts));
+  const answer = { key, body, tag: crypto.createHash('sha1').update(body).digest('hex') };
+  if (replies.size > 8) replies.clear();
+  replies.set(id, answer);
+  return answer;
+}
+
+// A session that was asked for is never swapped for a different one.
+function sessionState(t, live, transcripts) {
   const sessions = sessionList(transcripts, live);
   if (!t) return { sessions, session: null };
 
@@ -478,14 +501,14 @@ const server = http.createServer((req, res) => {
         server.closeAllConnections();
       }, STANDBY_MS);
       logs.clear();
+      replies.clear();
       console.log('Claude Dashboard shut down from the page.');
       return send(200, 'application/json', JSON.stringify({ standbyMs: STANDBY_MS }));
     }
     if (url.pathname === '/api/ping') return send(200, 'application/json', JSON.stringify({ app: APP }));
     if (url.pathname === '/api/state') {
       if (standby) return send(503, 'text/plain', 'Shut down', { 'X-Standby-Ms': String(Math.max(0, standbyUntil - Date.now())) });
-      const body = JSON.stringify(sessionState(url.searchParams.get('session')));
-      const tag = crypto.createHash('sha1').update(body).digest('hex');
+      const { body, tag } = stateResponse(url.searchParams.get('session') || '');
       if (url.searchParams.get('have') === tag) return send(204, 'application/json', '');
       return send(200, 'application/json', body, { 'X-State': tag });
     }
