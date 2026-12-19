@@ -3,6 +3,7 @@
 //
 //   node server.js          start it (on a free port), or report the one already running
 //   node server.js --find   print the address of the running dashboard
+//   node --test             run the tests
 'use strict';
 
 const http = require('http');
@@ -56,7 +57,7 @@ function newState() {
     offset: 0, rest: Buffer.alloc(0),
     events: [], tools: new Map(), messages: new Map(), files: new Map(),
     meta: {}, plan: null, firstTs: null, lastTs: null, lastStop: null, lastKind: null,
-    contextTokens: 0, compactions: 0, toolCounts: {}, errors: 0, turns: 0,
+    contextTokens: 0, compactions: 0, toolCounts: {}, errors: 0, turns: 0, eventCount: 0,
   };
 }
 
@@ -98,6 +99,7 @@ function forgetOldLogs(now) {
 
 function addEvent(s, ev) {
   s.events.push(ev);
+  s.eventCount++; // every event ever, as older ones are dropped from the list
   if (s.events.length > MAX_EVENTS * 2) s.events.splice(0, s.events.length - MAX_EVENTS);
 }
 
@@ -120,7 +122,7 @@ function addEntry(s, o) {
       if (o.subtype === 'compact_boundary') {
         s.compactions++;
         addEvent(s, { kind: 'system', ts, text: 'Conversation was compacted (summarized to free up context)' });
-      }
+      } else if (o.subtype === 'local_command') addLocalCommand(s, o.content, ts);
       break;
     case 'user': addUser(s, o, ts); break;
     case 'assistant': addAssistant(s, o, ts); break;
@@ -135,6 +137,7 @@ function addPrompt(s, content, origin, ts) {
   let text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
     .replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').trim();
   if (!text) return;
+  if (/^<command-(name|message)>/.test(text)) text = commandLine(text) || text; // a skill you started: "/name what you typed"
   const from = origin?.kind || 'human';
   if (from === 'peer') {
     addEvent(s, { kind: 'system', ts, text: clip(`A sub-agent reported back: ${origin.handbackReportText || ''}`, 600) });
@@ -150,8 +153,28 @@ function addPrompt(s, content, origin, ts) {
   s.lastStop = null;
 }
 
+// Commands handled by the app itself, such as /model, are logged like messages but never reach Claude, so they are
+// shown as system lines and not counted as yours. A marker entry comes before each one; a command without it
+// (a skill) is a real request. Returns true if the text was such a command, its marker or its output.
+const tagged = (text, tag) => text.match(new RegExp(`<${tag}>([\\s\\S]*?)</${tag}>`))?.[1].trim();
+const commandLine = (text) => [tagged(text, 'command-name'), tagged(text, 'command-args')].filter(Boolean).join(' ');
+function addLocalCommand(s, text, ts) {
+  if (typeof text !== 'string') return false;
+  if (text.startsWith('<local-command-caveat>')) { s.localCommand = true; return true; }
+  let line;
+  if (text.startsWith('<command-name>') && s.localCommand) {
+    s.localCommand = false;
+    line = `You ran ${commandLine(text)}`;
+  } else if (/^<local-command-std(out|err)>/.test(text)) {
+    line = tagged(text, 'local-command-stdout') || tagged(text, 'local-command-stderr');
+  } else return false;
+  if (line) addEvent(s, { kind: 'system', ts, text: clip(line, 600) });
+  return true;
+}
+
 function addUser(s, o, ts) {
   const content = o.message?.content;
+  if (addLocalCommand(s, content, ts)) return;
   if (Array.isArray(content)) {
     for (const b of content) {
       if (b.type !== 'tool_result') continue;
@@ -312,24 +335,32 @@ function allTranscripts() {
   return out.filter((t, i) => out.findIndex((x) => x.id === t.id) === i);
 }
 
-// id -> { title, mtime }, for the picker. A session with no title yet is only looked at again once its log
-// changes, instead of reading the start of its log on every refresh.
+// id -> { title, mtime }, for the picker. A log is only looked at again once it changes.
 const titles = new Map();
 function titleOf(t) {
   const known = titles.get(t.id);
-  if (known && (known.title || known.mtime === t.mtime)) return known.title || t.id.slice(0, 8);
+  if (known?.mtime === t.mtime) return known.title || t.id.slice(0, 8);
   const custom = readJson(path.join(path.dirname(t.file), t.id, 'custom-title.json'));
   let title = custom?.customTitle || custom?.title;
   if (!title) {
     try {
       const fd = fs.openSync(t.file, 'r');
-      const buf = Buffer.alloc(200000);
-      let n;
-      try { n = fs.readSync(fd, buf, 0, buf.length, 0); } finally { fs.closeSync(fd); }
-      const head = buf.toString('utf8', 0, n);
-      const m = head.match(/"customTitle":("(?:[^"\\]|\\.)*")/) ||
-        head.match(/"lastPrompt":("(?:[^"\\]|\\.)*")/);
-      if (m) title = clip(JSON.parse(m[1]), 60);
+      try {
+        const read = (from, length) => {
+          const buf = Buffer.alloc(length);
+          return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, length, from));
+        };
+        // The title is logged again as the session goes on, so the end of the log has the current one.
+        const size = fs.fstatSync(fd).size, custom = /"customTitle":("(?:[^"\\]|\\.)*")/g;
+        const tail = read(Math.max(0, size - 100000), 100000);
+        let m = [...tail.matchAll(custom)].at(-1);
+        if (!m && known?.title) title = known.title; // pushed out of reach by a big entry: keep the one we had
+        else if (!m) {
+          const head = read(0, 200000);
+          m = [...head.matchAll(custom)].at(-1) || head.match(/"lastPrompt":("(?:[^"\\]|\\.)*")/);
+        }
+        if (m) title = clip(JSON.parse(m[1]), 60);
+      } finally { fs.closeSync(fd); }
     } catch { /* no title */ }
   }
   titles.set(t.id, { title, mtime: t.mtime });
@@ -392,6 +423,7 @@ function agentsFor(t, main, alive, files) {
       errors: s.errors,
       prompt: first?.text || '',
       report: status === 'running' ? '' : s.handback || texts.at(-1)?.text || '',
+      eventCount: s.eventCount,
       events: s.events.filter((e) => e !== first).slice(-MAX_AGENT_EVENTS),
     };
   }).filter(Boolean).sort((a, b) => (b.startTs || 0) - (a.startTs || 0));
@@ -472,7 +504,9 @@ function sessionState(t, live, transcripts, agentFiles) {
       toolCounts: s.toolCounts,
       plan: s.plan,
       files: [...s.files.values()].sort((a, b) => b.ts - a.ts),
+      commandCount: (s.toolCounts.Bash || 0) + (s.toolCounts.PowerShell || 0),
       commands: [...s.tools.values()].filter((c) => c.name === 'Bash' || c.name === 'PowerShell').slice(-60).reverse(),
+      eventCount: s.eventCount,
       events: s.events.slice(-MAX_EVENTS),
       agents,
     },
@@ -488,7 +522,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(403).end('Forbidden');
     return;
   }
-  const url = new URL(req.url, `http://${HOST}`);
+  let url;
+  // An address that can't be read (such as "//") must not stop the whole server: any website could send one.
+  try { url = new URL(req.url, `http://${HOST}`); } catch { res.writeHead(400).end('Bad request'); return; }
   const send = (code, type, body, extra) => {
     res.writeHead(code, {
       'Content-Type': type,
@@ -596,4 +632,5 @@ async function main() {
   process.exitCode = 1;
 }
 
-main();
+if (require.main === module) main();
+else module.exports = { server, newState, addEntry, addEvent, stateResponse, FIRST_PORT, PROJECTS_DIR, MAX_EVENTS }; // for the tests

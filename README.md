@@ -7,6 +7,7 @@ No packages to install. It needs Node.js.
 ```
 node server.js          # start it, or report the one already running
 node server.js --find   # print the address of the running dashboard
+node --test             # run the tests
 ```
 
 Open the printed address. Add `?session=<session id>` to pin one session.

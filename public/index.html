@@ -909,7 +909,7 @@ function side(s) {
         h('span', { class: 'mono clip' }, f.path.split(/[\\/]/).pop()), h('span', { class: 'spacer' }),
         h('span', { class: 'dim mono' }, [f.writes && `${f.writes} write`, f.edits && `${f.edits} edit`, f.reads && `${f.reads} read`].filter(Boolean).join(', '))))
       : none('None yet.'))),
-    panel('cmd', `Commands run · ${s.commands.length}`, h('div', { class: 'scroll', 'data-scroll': 'cmd' }, s.commands.length
+    panel('cmd', `Commands run · ${s.commandCount}${s.commandCount > s.commands.length ? ` (last ${s.commands.length} shown)` : ''}`, h('div', { class: 'scroll', 'data-scroll': 'cmd' }, s.commands.length
       ? s.commands.map((c) => toolEvent(c, 'c')) : none('None yet.'))),
     panel('system', 'Session', h('dl', { class: 'kv' }, rows.filter((r) => r[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]))));
 }
@@ -958,20 +958,21 @@ function render() {
     fresh.push(el);
     return el;
   };
+  // (The lists sent are capped, so their length stops changing in a long session: the counts don't.)
   const tree = [
     part('hero', J([s.now, board, s.agents.map((a) => a.model), s.toolCounts, s.model, s.effort, s.permissionMode]), () => hero(s)),
     part('stats', J([s.contextTokens, s.tokens, s.toolCounts, s.turns, s.errors, board, s.history.length, s.live]), () => stats(s)),
     [layout.grid1,
-      part('timeline', J([s.events.length, s.agents.map((a) => a.events.length)]), () => timeline(s)),
+      part('timeline', J([s.eventCount, s.agents.map((a) => a.eventCount)]), () => timeline(s)),
       part('context', J(s.history.map((p) => p.context)), () => contextChart(s))],
     [layout.grid2,
       part('plan', J(s.plan), () => planPanel(s)),
       part('tokens', J(s.tokens), () => tokenPanel(s)),
       part('tools', J(s.toolCounts), () => toolPanel(s))],
-    part('agents', J([board, showRemoved, ten, s.agents.map((a) => [a.events.length, a.events.filter((e) => e.done).length, a.doing, a.tokens.output, a.contextTokens, a.errors, !!a.report])]), () => agentPanel(s)),
+    part('agents', J([board, showRemoved, ten, s.agents.map((a) => [a.eventCount, a.events.filter((e) => e.done).length, a.doing, a.tokens.output, a.contextTokens, a.errors, !!a.report])]), () => agentPanel(s)),
     [layout.split,
-      part('feed', J([filter, search, feedLimit, s.events.length, s.events.slice(-feedLimit - 1).map((e) => e.done ? 1 : 0).join('')]), () => feedPanel(s)),
-      part('side', J([s.files, s.commands.length, s.commands.filter((c) => c.done).length, s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs]), () => side(s))],
+      part('feed', J([filter, search, feedLimit, s.eventCount, s.events.slice(-feedLimit - 1).map((e) => e.done ? 1 : 0).join('')]), () => feedPanel(s)),
+      part('side', J([s.files, s.commandCount, s.commands.filter((c) => c.done).length, s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs]), () => side(s))],
   ];
   if (!fresh.length) { busyNow = s.status === 'busy'; document.body.classList.toggle('busy', busyNow); return heartbeat(); }
 
