@@ -551,7 +551,9 @@ function countdown(a) {
 // With no start time (a log with no timestamps yet) it shows nothing instead of "NaNh NaNm".
 const since = (from, tag = 'span', attrs = {}) => from ? h(tag, { ...attrs, 'data-from': from }, dur(Date.now() - from)) : h(tag, attrs, '–');
 setInterval(() => {
-  if (failed >= 2) return; // nobody knows what still runs
+  // Nobody knows what still runs when the server is gone, and nobody sees the clocks of a hidden tab (it catches up
+  // when shown).
+  if (failed >= 2 || document.hidden) return;
   const now = Date.now();
   for (const el of document.querySelectorAll('[data-from]')) {
     const text = dur(Math.floor((now - +el.dataset.from) / 1000) * 1000);
@@ -753,9 +755,9 @@ function contextChart(s) {
         inn(g('g', {}, g('polygon', { points: `0,100 ${pts} ${w},100`, fill: 'url(#fade)' }),
           g('polyline', { points: pts, fill: 'none', stroke: color('other'), 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke' })), 'growx', 'ctxline'),
         v.map((n, i) => g('rect', { x: x(i) - w / v.length / 2, y: 0, width: w / v.length, height: 100, fill: 'transparent',
-          'data-tip': `Reply ${i + 1}: ${num(n)} tokens in context` }))),
+          'data-tip': `Reply ${s.history[i].n}: ${num(n)} tokens in context` }))),
       h('div', { class: 'scan' }), h('i', { class: 'enddot', style: `top:calc(${y(v.at(-1)).toFixed(1)}% - 4px)` })),
-    h('div', { class: 'axis' }, h('span', {}, 'first reply shown'), h('span', {}, `now: ${num(v.at(-1))}`)));
+    h('div', { class: 'axis' }, h('span', {}, 'first reply'), h('span', {}, `now: ${num(v.at(-1))}`)));
 }
 
 // A ring split into parts, with a headline in the middle.
@@ -951,7 +953,9 @@ function render() {
     main.replaceChildren(h('div', { class: 'panel dim' }, sessionId ? 'No log for this session yet. It will appear here as soon as there is one.' : 'No sessions found.'));
     return;
   }
-  document.title = s.title === 'Claude Dashboard' ? s.title : `Claude Dashboard · ${s.title}`;
+  // The tab says whose turn it is, for when it sits in the background.
+  const turn = !s.live ? '' : s.status === 'busy' ? '● ' : s.status === 'idle' ? '✋ ' : '';
+  document.title = turn + (s.title === 'Claude Dashboard' ? s.title : `Claude Dashboard · ${s.title}`);
   document.getElementById('status').replaceChildren(h('span', { class: 'chip', style: 'margin:0' },
     h('span', { class: 'dot' + (s.status === 'busy' ? ' busy' : ''), style: s.status === 'idle' ? 'background:var(--good)' : null }), s.status));
   // Loops in step across redraws. Set only on the parts that are rebuilt: changing it on a part that stays would make its loops jump.
@@ -1133,6 +1137,7 @@ function connected(ok) {
   failed = ok ? 0 : failed + 1;
   if (failed === 2) {
     document.body.classList.add('offline');
+    document.title = document.title.replace(/^(● |✋ )/, '');
     document.getElementById('status').replaceChildren(h('span', { class: 'chip', style: 'margin:0' }, h('span', { class: 'dot' }), 'not connected'));
   } else if (ok && was >= 2) {
     document.body.classList.remove('offline');
@@ -1164,7 +1169,8 @@ async function poll() {
       render();
     }
     // Say so when new activity is being held back, instead of claiming to be up to date.
-    conn.textContent = changed && selecting ? 'on hold while text is selected' : `${paused ? 'paused · ' : ''}updated ${new Date().toLocaleTimeString()}`;
+    conn.textContent = changed && selecting ? 'on hold while text is selected'
+      : changed && pressed ? 'on hold while the mouse button is down' : `${paused ? 'paused · ' : ''}updated ${new Date().toLocaleTimeString()}`;
   } catch {
     if (stopped) return;
     document.getElementById('conn').textContent = 'server not reachable';

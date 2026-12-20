@@ -497,7 +497,8 @@ function stateResponse(id) {
   const t = id ? transcripts.find((x) => x.id === id) : transcripts[0];
   const agentFiles = t ? findAgentLogs(path.join(path.dirname(t.file), t.id, 'subagents')) : [];
   const key = JSON.stringify([
-    Math.floor(Date.now() / 60000), [...live], transcripts.slice(0, 40).map((x) => [x.id, x.mtime]),
+    // Other sessions only to the minute, as the picker shows them: one that is busy must not cost a rebuild every poll.
+    Math.floor(Date.now() / 60000), [...live], transcripts.slice(0, 40).map((x) => [x.id, x === t ? x.mtime : Math.floor(x.mtime / 60000)]),
     t && statSafe(t.file)?.size,
     agentFiles.map((f) => [f, statSafe(f)?.size, statSafe(f.replace(/\.jsonl$/, '.meta.json'))?.mtimeMs]),
   ]);
@@ -547,6 +548,13 @@ function filesOf(states) {
 }
 
 // A session that was asked for is never swapped for a different one.
+// Up to `max` items spread evenly over the list, with the first and last, each with its number (from 1).
+function sample(list, max) {
+  const step = Math.max(1, (list.length - 1) / (max - 1));
+  const picks = new Set(Array.from({ length: Math.min(max, list.length) }, (_, i) => Math.round(i * step)));
+  return [...picks].map((i) => [list[i], i + 1]);
+}
+
 function sessionState(t, live, transcripts, agentFiles) {
   const sessions = sessionList(transcripts, live, t);
   if (!t) return { sessions, session: null };
@@ -581,8 +589,10 @@ function sessionState(t, live, transcripts, agentFiles) {
       tokens: totals(s),
       contextTokens: s.contextTokens,
       compactions: s.compactions,
-      // One point per model reply, for the context and output charts.
-      history: [...s.messages.values()].slice(-120).map((u) => ({
+      // At most 120 points spread over the whole session (always with the first and the latest reply), for the
+      // context and output charts. `n` is the reply's number.
+      history: sample([...s.messages.values()], 120).map(([u, n]) => ({
+        n,
         context: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
         output: u.output_tokens || 0,
       })),

@@ -192,12 +192,19 @@ test('the picker has the session on screen however old it is, and other sessions
   const others = Array.from({ length: 41 }, () => writeLog([user('Hi')]));
   const ids = old.state().sessions.map((s) => s.id);
   assert.deepEqual([ids.length, ids.at(-1)], [41, old.id]);
-  touch(others[0], minute + 1000);
-  const before = stateResponse(old.id).tag;
-  touch(others[0], minute + 2000);
-  assert.equal(stateResponse(old.id).tag, before);
+  touch(others[0], minute + 58000); // the newest, so it is in the list (a little later in this same minute)
+  const before = stateResponse(old.id), tag = before.tag;
+  touch(others[0], minute + 59000);
+  assert.equal(stateResponse(old.id), before); // not even built again
   touch(others[0], minute + 61000);
-  assert.notEqual(stateResponse(old.id).tag, before);
+  assert.notEqual(stateResponse(old.id).tag, tag);
+});
+
+test('the context chart covers the whole session, also a long one', () => {
+  const reply = (i) => ({ type: 'assistant', timestamp: at, message: { id: 'm' + i, usage: { input_tokens: i }, content: [{ type: 'text', text: 'x' }] } });
+  const { history } = writeLog(Array.from({ length: 300 }, (_, i) => reply(i + 1))).state().session;
+  assert.ok(history.length <= 120);
+  assert.deepEqual([history[0].n, history[0].context, history.at(-1).n, history.at(-1).context], [1, 1, 300, 300]);
 });
 
 test('the server survives bad addresses and refuses other hosts', async () => {
