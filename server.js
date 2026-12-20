@@ -232,7 +232,8 @@ function addAssistant(s, o, ts) {
       addEvent(s, { kind: 'text', ts, text: clip(b.text, 6000) });
       s.lastKind = 'text';
     } else if (b.type === 'thinking') {
-      addEvent(s, { kind: 'thinking', ts, ms: o.thinkingDurationMs || null, text: clip(b.thinking || '', 2000) });
+      // Often logged without its text. A row that only says "Thinking" tells you nothing, so it is left out.
+      if (b.thinking?.trim()) addEvent(s, { kind: 'thinking', ts, ms: o.thinkingDurationMs || null, text: clip(b.thinking, 2000) });
       s.lastKind = 'thinking';
     } else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
       addTool(s, b, ts);
@@ -302,6 +303,23 @@ function totals(s) {
     t.thinking += u.output_tokens_details?.thinking_tokens || 0;
   }
   return t;
+}
+
+// Tool calls per slice of time, for the chart: every call of the session and its sub-agents, not just the newest
+// events the page is sent. Each slice is { tool name: number of calls }.
+const SLICES = 32;
+function callsOverTime(states) {
+  const calls = states.flatMap((s) => [...s.tools.values()]).filter((c) => c.ts);
+  if (!calls.length) return null;
+  let from = Infinity, to = 0;
+  for (const c of calls) { from = Math.min(from, c.ts); to = Math.max(to, c.ts); }
+  to = Math.max(to, from + 1000);
+  const slices = Array.from({ length: SLICES }, () => ({}));
+  for (const c of calls) {
+    const slice = slices[Math.min(SLICES - 1, Math.floor((c.ts - from) / (to - from) * SLICES))];
+    slice[c.name] = (slice[c.name] || 0) + 1;
+  }
+  return { from, to, slices };
 }
 
 const pendingCalls = (s) => [...s.tools.values()].filter((c) => !c.done);
@@ -399,6 +417,8 @@ function findAgentLogs(dir, out = []) {
   return out;
 }
 
+// A sub-agent logs nothing while one long tool call runs, so with a call open it may be quiet for longer.
+const QUIET_MS = 10 * 60 * 1000, QUIET_IN_CALL_MS = 60 * 60 * 1000;
 function agentsFor(t, main, info, files) {
   const alive = !!info;
   const dir = path.join(path.dirname(t.file), t.id, 'subagents');
@@ -419,7 +439,8 @@ function agentsFor(t, main, info, files) {
     else if (note?.waiting && !meta.finished && alive && note.ts >= (info.startedAt || 0)) status = 'running';
     else if (meta.finished || ended) status = 'finished';
     else if (parent?.done && parent.isError) status = 'failed';
-    else if (alive && Date.now() - s.mtime < 10 * 60 * 1000) status = 'running';
+    // (One from before the session was last started can't still be running.)
+    else if (alive && s.mtime >= (info.startedAt || 0) && Date.now() - s.mtime < (pending.length ? QUIET_IN_CALL_MS : QUIET_MS)) status = 'running';
     else status = 'stopped';
     const first = s.events.find((e) => e.kind === 'user');
     const texts = s.events.filter((e) => e.kind === 'text');
@@ -441,7 +462,7 @@ function agentsFor(t, main, info, files) {
       errors: s.errors,
       prompt: first?.text || '',
       report: status === 'running' ? '' : s.handback || texts.at(-1)?.text || '',
-      eventCount: s.eventCount,
+      rev: s.rev,
       events: s.events.filter((e) => e !== first).slice(-MAX_AGENT_EVENTS),
     };
   }).filter(Boolean).sort((a, b) => (b.startTs || 0) - (a.startTs || 0));
@@ -459,7 +480,7 @@ function activity(s) {
 
 // The page asks every 2 seconds, but the logs usually haven't changed. Building the whole answer (often half a
 // megabyte) just to find it is the same costs the processor for nothing, so it is kept and reused until a log
-// file, a running session or the minute changes (a sub-agent counts as running for 10 minutes after its last line).
+// file, a running session or the minute changes (a sub-agent only counts as running for so long after its last line).
 // Of the main session's events, the page is only sent the ones it doesn't have yet (see stateBody).
 const replies = new Map(); // session asked for -> { key, base, events, log, tag }
 function stateResponse(id) {
@@ -538,6 +559,7 @@ function sessionState(t, live, transcripts, agentFiles) {
       turns: s.turns,
       errors: s.errors,
       toolCounts: s.toolCounts,
+      timeline: callsOverTime([s, ...agentFiles.map((f) => logs.get(f)).filter(Boolean)]),
       plan: s.plan,
       files: [...s.files.values()].sort((a, b) => b.ts - a.ts),
       commandCount: (s.toolCounts.Bash || 0) + (s.toolCounts.PowerShell || 0),

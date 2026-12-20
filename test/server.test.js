@@ -109,6 +109,44 @@ test('a sub-agent waiting for its own background work is running, a stopped one 
   assert.equal(status().a, 'finished');
 });
 
+test('the chart covers every tool call, also those too old to be sent, and those of sub-agents', () => {
+  const old = Array.from({ length: MAX_EVENTS + 50 }, (_, i) => tool(`o${i}`, 'Read'));
+  const log = writeLog([...old, { ...tool('new', 'Bash'), timestamp: '2026-01-03T00:00:00.000Z' }]);
+  log.agent('a', [{ ...tool('s', 'Bash'), timestamp: '2026-01-02T00:00:00.000Z' }]);
+  const { from, to, slices } = log.state().session.timeline;
+  assert.deepEqual([from, to], [Date.parse(at), Date.parse('2026-01-03T00:00:00.000Z')]);
+  assert.deepEqual([slices[0], slices.at(-1)], [{ Read: MAX_EVENTS + 50 }, { Bash: 1 }]);
+  assert.equal(slices.filter((x) => x.Bash).length, 2);
+  assert.equal(writeLog([user('Hi')]).state().session.timeline, null);
+});
+
+test('thinking without its text is left out', () => {
+  const think = (thinking) => ({ type: 'assistant', timestamp: at, message: { content: [{ type: 'thinking', thinking }] } });
+  assert.deepEqual(parse(think(''), think('Hmm')).events.map((e) => e.text), ['Hmm']);
+});
+
+test('a quiet sub-agent is running during a long tool call, but not if the session was restarted since', () => {
+  const log = writeLog([user('Go')]);
+  const sessionFile = path.join(home, '.claude', 'sessions', '1.json');
+  const started = (minutesAgo) => {
+    fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+    fs.writeFileSync(sessionFile, JSON.stringify({ sessionId: log.id, pid: process.pid, status: 'busy', startedAt: Date.now() - minutesAgo * 60000 }));
+  };
+  const quiet = (name, entry, minutes) => {
+    log.agent(name, [entry]);
+    const then = new Date(Date.now() - minutes * 60000);
+    fs.utimesSync(path.join(PROJECTS_DIR, 'project', log.id, 'subagents', `agent-${name}.jsonl`), then, then);
+  };
+  quiet('call', tool('x', 'Bash'), 12); // a command that takes a while
+  quiet('gone', user('Do it'), 12); // nothing open, and silent
+  quiet('lost', tool('y', 'Bash'), 90); // far too long
+  const status = () => Object.fromEntries(log.state().session.agents.map((a) => [a.id, a.status]));
+  started(120);
+  assert.deepEqual(status(), { call: 'running', gone: 'stopped', lost: 'stopped' });
+  started(2);
+  assert.equal(status().call, 'stopped');
+});
+
 test('the server survives bad addresses and refuses other hosts', async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const get = (p, host = `127.0.0.1:${FIRST_PORT}`, method = 'GET', headers = {}) => new Promise((done, fail) => {

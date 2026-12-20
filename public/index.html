@@ -703,22 +703,23 @@ function stats(s) {
 
 // Stacked bars: tool calls over time, by kind.
 function timeline(s) {
-  const calls = [...s.events, ...s.agents.flatMap((a) => a.events)].filter((e) => e.kind === 'tool' && e.ts);
-  if (!calls.length) return panel('chart', 'Tool activity over time', h('div', { class: 'empty' }, 'No tool calls yet.'));
-  const from = Math.min(...calls.map((c) => c.ts)), to = Math.max(from + 1000, ...calls.map((c) => c.ts));
-  const n = 32, buckets = Array.from({ length: n }, () => ({}));
-  for (const c of calls) {
-    const b = buckets[Math.min(n - 1, Math.floor((c.ts - from) / (to - from) * n))];
-    const k = kindOf(c.name);
-    b[k] = (b[k] || 0) + 1;
-  }
+  if (!s.timeline) return panel('chart', 'Tool activity over time', h('div', { class: 'empty' }, 'No tool calls yet.'));
+  const { from, to, slices } = s.timeline, n = slices.length;
+  const buckets = slices.map((names) => {
+    const b = {};
+    for (const [name, count] of Object.entries(names)) { const k = kindOf(name); b[k] = (b[k] || 0) + count; }
+    return b;
+  });
+  // A time alone says little when the session ran over several days.
+  const when = new Date(from).toDateString() === new Date(to).toDateString() ? clock
+    : (ts) => new Date(ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
   const total = (b) => Object.values(b).reduce((x, y) => x + y, 0);
   const max = Math.max(...buckets.map(total));
   const svg = g('svg', { class: 'chart', viewBox: `0 0 ${n * 10} 100`, preserveAspectRatio: 'none', role: 'img', 'aria-label': 'Tool calls over time' },
     [25, 50, 75].map((y) => g('line', { x1: 0, x2: n * 10, y1: y, y2: y, stroke: 'var(--line)', 'vector-effect': 'non-scaling-stroke' })));
   buckets.forEach((b, i) => {
     let y = 100;
-    const tip = `${clock(from + i / n * (to - from))}\n` + (KINDS.filter(([k]) => b[k]).map(([k, label]) => `${label}: ${b[k]}`).join('\n') || 'no tool calls');
+    const tip = `${when(from + i / n * (to - from))}\n` + (KINDS.filter(([k]) => b[k]).map(([k, label]) => `${label}: ${b[k]}`).join('\n') || 'no tool calls');
     for (const [k] of KINDS) {
       if (!b[k]) continue;
       const height = b[k] / max * 96;
@@ -729,7 +730,7 @@ function timeline(s) {
   });
   return panel('chart', 'Tool activity over time', h('div', { class: 'dim', style: 'font-size:11px' }, `peak ${max} calls per bar`),
     h('div', { class: 'chartbox' }, svg, h('div', { class: 'scan' })),
-    h('div', { class: 'axis' }, h('span', {}, clock(from)), h('span', {}, clock(to))),
+    h('div', { class: 'axis' }, h('span', {}, when(from)), h('span', {}, when(to))),
     h('div', { class: 'legend' }, KINDS.map(([k, label]) => h('span', {}, h('i', { style: `background:${color(k)}` }), label))));
 }
 
@@ -811,14 +812,15 @@ function planPanel(s) {
 // ---------- events and agents ----------
 const node = (k, col) => h('div', { class: 'node', style: `--c:${col}` }, icon(k, 15));
 
-function toolEvent(e, key) {
+// `live`: whether the session or sub-agent that made the call still runs. If not, an open call will never finish.
+function toolEvent(e, key, live) {
   const k = kindOf(e.name);
   const head = h('div', { class: 'row' },
     h('b', { class: 'clip', style: 'flex:0 1 auto' }, toolName(e.name)),
     h('span', { class: 'mono clip dim', style: 'flex:1 1 0' }, e.summary.replace(/\s+/g, ' ')),
     e.isError ? h('span', { style: 'color:var(--bad)' }, '✕ error') : null,
-    h('span', { class: 'dim mono', title: clock(e.ts) }, e.done ? dur(e.endTs - e.ts) : 'running…'));
-  return inn(h('div', { class: 'ev' + (e.done ? '' : ' pending') }, node(k, e.isError ? 'var(--bad)' : color(k)),
+    h('span', { class: 'dim mono', title: clock(e.ts) }, e.done ? dur(e.endTs - e.ts) : live ? 'running…' : 'cut off'));
+  return inn(h('div', { class: 'ev' + (e.done || !live ? '' : ' pending') }, node(k, e.isError ? 'var(--bad)' : color(k)),
     h('div', { class: 'card' }, fold(key + e.id, head, () => [
       e.note ? h('div', { class: 'dim' }, e.note) : null,
       h('div', { class: 'who' }, clock(e.ts)),
@@ -826,8 +828,8 @@ function toolEvent(e, key) {
       e.done ? h('pre', { 'data-scroll': key + e.id + 'out' }, e.result || '(no output)') : null]))), 'slide', key + e.id);
 }
 
-function event(e, key) {
-  if (e.kind === 'tool') return toolEvent(e, key);
+function event(e, key, live) {
+  if (e.kind === 'tool') return toolEvent(e, key, live);
   const [who, col] = { user: ['You', 'var(--accent)'], text: ['Claude', color('read')], system: ['System', 'var(--busy)'],
     thinking: ['Thinking', 'var(--dim)'] }[e.kind];
   return inn(h('div', { class: `ev ${e.kind}`, style: `--c:${col}` }, node(e.kind, col),
@@ -854,7 +856,7 @@ function agentCard(a) {
     doing ? h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'dot busy' }), h('span', { class: 'mono clip' }, doing)) : null,
     fold('p' + a.id, h('span', { class: 'dim' }, '▸ Task it was given'), () => h('pre', {}, a.prompt || '(none)')),
     fold('t' + a.id, h('span', { class: 'dim' }, `▸ Everything it did (${a.events.length})`),
-      () => h('div', { class: 'scroll', 'data-scroll': 't' + a.id }, a.events.map((e) => event(e, a.id)))),
+      () => h('div', { class: 'scroll', 'data-scroll': 't' + a.id }, a.events.map((e) => event(e, a.id, a.status === 'running')))),
     a.report ? fold('r' + a.id, h('span', { class: 'dim' }, '▸ Final report'), () => h('pre', {}, a.report)) : null), 'rise', 'agent:' + a.id);
 }
 
@@ -887,21 +889,22 @@ function agentPanel(s) {
 
 function feedPanel(s) {
   const tabs = [['all', 'All'], ['chat', 'Chat'], ['tool', 'Tools'], ['err', 'Errors']];
+  const words = (e) => [e.name && toolName(e.name), e.name, e.summary, e.note, e.input, e.text, e.result].join(' ').toLowerCase();
   const match = (e) => (filter === 'all' || (filter === 'chat' && (e.kind === 'user' || e.kind === 'text')) ||
     (filter === 'tool' && e.kind === 'tool') || (filter === 'err' && e.isError)) &&
-    (!search || `${e.name || ''} ${e.summary || ''} ${e.text || ''} ${e.result || ''}`.toLowerCase().includes(search));
+    (!search || words(e).includes(search.toLowerCase()));
   const list = h('div', { class: 'feed', 'data-scroll': 'feed' });
   const fill = () => {
     const shown = s.events.filter(match).reverse();
     const older = shown.length - feedLimit;
-    list.replaceChildren(...(shown.length ? shown.slice(0, feedLimit).map((e) => event(e, 'm')) : [h('div', { class: 'dim' }, 'Nothing to show.')]),
+    list.replaceChildren(...(shown.length ? shown.slice(0, feedLimit).map((e) => event(e, 'm', s.live)) : [h('div', { class: 'dim' }, 'Nothing to show.')]),
       ...(older > 0 ? [h('button', { onclick: () => { feedLimit += 100; render(); } }, `Show older (${older} more)`)] : []));
   };
   fill();
   return panel('clock', 'Activity (newest first)',
     h('div', { class: 'row', style: 'flex-wrap:wrap;margin-bottom:10px' },
       tabs.map(([k, label]) => h('button', { class: filter === k ? 'on' : '', onclick: () => { filter = k; render(); } }, label)),
-      h('input', { id: 'search', placeholder: 'Search…', value: search, style: 'flex:1 1 120px', oninput: (e) => { search = e.target.value.toLowerCase(); fill(); } })),
+      h('input', { id: 'search', placeholder: 'Search…', value: search, style: 'flex:1 1 120px', oninput: (e) => { search = e.target.value; fill(); } })),
     list);
 }
 
@@ -918,19 +921,21 @@ function side(s) {
         h('span', { class: 'dim mono' }, [f.writes && `${f.writes} write`, f.edits && `${f.edits} edit`, f.reads && `${f.reads} read`].filter(Boolean).join(', '))))
       : none('None yet.'))),
     panel('cmd', `Commands run · ${s.commandCount}${s.commandCount > s.commands.length ? ` (last ${s.commands.length} shown)` : ''}`, h('div', { class: 'scroll', 'data-scroll': 'cmd' }, s.commands.length
-      ? s.commands.map((c) => toolEvent(c, 'c')) : none('None yet.'))),
+      ? s.commands.map((c) => toolEvent(c, 'c', s.live)) : none('None yet.'))),
     panel('system', 'Session', h('dl', { class: 'kv' }, rows.filter((r) => r[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]))));
 }
 
 function render() {
   const picker = document.getElementById('picker');
   // Rebuilt only when the list of sessions changed (not on every update), and never while it is open.
-  const pickSig = JSON.stringify([sessionId, state.sessions.map((x) => [x.id, x.live, x.title, x.mtime])]);
+  // (Times are to the minute: a running session's log changes all the time.)
+  const names = state.sessions.map((x) => [x.id, `${x.live ? '● ' : ''}${x.title} — ${new Date(x.mtime).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}`]);
+  const pickSig = JSON.stringify([sessionId, names]);
   if (document.activeElement !== picker && pickSig !== lastPick) {
     lastPick = pickSig;
     picker.replaceChildren(
       h('option', { value: '' }, 'Follow the most recent session'),
-      ...state.sessions.map((x) => h('option', { value: x.id }, `${x.live ? '● ' : ''}${x.title} — ${new Date(x.mtime).toLocaleString()}`)));
+      ...names.map(([id, label]) => h('option', { value: id }, label)));
     picker.value = sessionId;
   }
   const main = document.getElementById('main');
@@ -967,21 +972,21 @@ function render() {
     fresh.push(el);
     return el;
   };
-  // (The lists sent are capped, so their length stops changing in a long session: the counts don't.)
+  // (The lists sent are capped, so their length stops changing in a long session. `rev` rises with every change to an event.)
   const tree = [
     part('hero', J([s.now, board, s.agents.map((a) => a.model), s.toolCounts, s.model, s.effort, s.permissionMode]), () => hero(s)),
     part('stats', J([s.contextTokens, s.tokens, s.toolCounts, s.turns, s.errors, board, s.history.length, s.live]), () => stats(s)),
     [layout.grid1,
-      part('timeline', J([s.eventCount, s.agents.map((a) => a.eventCount)]), () => timeline(s)),
+      part('timeline', J(s.timeline), () => timeline(s)),
       part('context', J(s.history.map((p) => p.context)), () => contextChart(s))],
     [layout.grid2,
       part('plan', J(s.plan), () => planPanel(s)),
       part('tokens', J(s.tokens), () => tokenPanel(s)),
       part('tools', J(s.toolCounts), () => toolPanel(s))],
-    part('agents', J([board, showRemoved, ten, s.agents.map((a) => [a.eventCount, a.events.filter((e) => e.done).length, a.doing, a.tokens.output, a.contextTokens, a.errors, !!a.report])]), () => agentPanel(s)),
+    part('agents', J([board, showRemoved, ten, s.agents.map((a) => [a.rev, a.doing, a.tokens.output, a.contextTokens, a.errors, !!a.report])]), () => agentPanel(s)),
     [layout.split,
-      part('feed', J([filter, search, feedLimit, s.eventCount, s.events.slice(-feedLimit - 1).map((e) => e.done ? 1 : 0).join('')]), () => feedPanel(s)),
-      part('side', J([s.files, s.commandCount, s.commands.filter((c) => c.done).length, s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs]), () => side(s))],
+      part('feed', J([filter, search, feedLimit, s.live, s.rev]), () => feedPanel(s)),
+      part('side', J([s.files, s.live, s.commandCount, s.commands.filter((c) => c.done).length, s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs]), () => side(s))],
   ];
   if (!fresh.length) { busyNow = s.status === 'busy'; document.body.classList.toggle('busy', busyNow); return heartbeat(); }
 
