@@ -185,7 +185,10 @@ test('files used by sub-agents are listed with those of the session', () => {
   assert.deepEqual(log.state().session.files.map((f) => [f.path, f.reads, f.writes, f.edits]).sort(), [['a.js', 1, 0, 1], ['b.js', 0, 1, 0]]);
 });
 
-test('the picker has the session on screen however old it is, and other sessions are no news within a minute', () => {
+test('the picker has the session on screen however old it is, and other sessions are no news within a minute', async () => {
+  // The answer counts time in whole minutes, so this test must not run across the start of a new one.
+  const left = 60000 - (Date.now() % 60000);
+  if (left < 8000) await new Promise((done) => setTimeout(done, left + 100));
   const touch = (log, ms) => fs.utimesSync(path.join(PROJECTS_DIR, 'project', log.id + '.jsonl'), new Date(ms), new Date(ms));
   const old = writeLog([user('Hi')]), minute = Math.floor(Date.now() / 60000) * 60000;
   touch(old, minute - 9e8);
