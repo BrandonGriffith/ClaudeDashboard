@@ -207,6 +207,14 @@ test('the context chart covers the whole session, also a long one', () => {
   assert.deepEqual([history[0].n, history[0].context, history.at(-1).n, history.at(-1).context], [1, 1, 300, 300]);
 });
 
+test('a reply logged without token counts does not drop the context to zero', () => {
+  const reply = (i, input) => ({ type: 'assistant', timestamp: at, message: { id: 'm' + i, usage: { input_tokens: input, output_tokens: 1 }, content: [{ type: 'text', text: 'x' }] } });
+  const log = writeLog([reply(1, 500), reply(2, 0), reply(3, 700), reply(4, 0)]);
+  const { contextTokens, history } = log.state().session;
+  assert.equal(contextTokens, 700);
+  assert.deepEqual(history.map((p) => [p.n, p.context]), [[1, 500], [3, 700]]);
+});
+
 test('the server survives bad addresses and refuses other hosts', async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const get = (p, host = `127.0.0.1:${FIRST_PORT}`, method = 'GET', headers = {}) => new Promise((done, fail) => {

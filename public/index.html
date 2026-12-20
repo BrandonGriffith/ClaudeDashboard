@@ -452,7 +452,8 @@ const PATHS = {
   todo: 'M12 4a8 8 0 100 16 8 8 0 000-16z',
 };
 const icon = (name, size = 16, extra = {}) => g('svg', { viewBox: '0 0 24 24', width: size, height: size, fill: 'none',
-  stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', ...extra },
+  // (Hidden from screen readers: the words beside it say it.)
+  stroke: 'currentColor', 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', ...extra },
   g('path', { d: PATHS[name] || PATHS.other }));
 
 const KINDS = [['read', 'Read / search'], ['write', 'Edit / write'], ['cmd', 'Commands'], ['web', 'Browser / web'], ['agent', 'Agents'], ['other', 'App tools']];
@@ -909,26 +910,32 @@ function feedPanel(s) {
   fill();
   return panel('clock', 'Activity (newest first)',
     h('div', { class: 'row', style: 'flex-wrap:wrap;margin-bottom:10px' },
-      tabs.map(([k, label]) => h('button', { 'data-focus': 'tab:' + k, class: filter === k ? 'on' : '', onclick: () => { filter = k; render(); } }, label)),
-      h('input', { id: 'search', placeholder: 'Search…', value: search, style: 'flex:1 1 120px', oninput: (e) => { search = e.target.value; fill(); } })),
+      tabs.map(([k, label]) => h('button', { 'data-focus': 'tab:' + k, class: filter === k ? 'on' : '', 'aria-pressed': String(filter === k), onclick: () => { filter = k; render(); } }, label)),
+      h('input', { id: 'search', type: 'search', 'aria-label': 'Search the activity', placeholder: 'Search…', value: search, style: 'flex:1 1 120px', oninput: (e) => { search = e.target.value; fill(); } })),
     list);
 }
 
-function side(s) {
-  const none = (t) => h('div', { class: 'dim' }, t);
+const none = (t) => h('div', { class: 'dim' }, t);
+
+function filesPanel(s) {
+  return panel('write', `Files touched · ${s.files.length}`, h('div', { class: 'scroll', 'data-scroll': 'files' }, s.files.length
+    ? s.files.map((f) => h('div', { class: 'row', title: f.path },
+      h('span', { style: `color:${color(f.writes || f.edits ? 'write' : 'read')}` }, icon(f.writes || f.edits ? 'write' : 'read', 14)),
+      h('span', { class: 'mono clip' }, f.path.split(/[\\/]/).pop()), h('span', { class: 'spacer' }),
+      h('span', { class: 'dim mono' }, [f.writes && `${f.writes} write`, f.edits && `${f.edits} edit`, f.reads && `${f.reads} read`].filter(Boolean).join(', '))))
+    : none('None yet.')));
+}
+
+function commandsPanel(s) {
+  return panel('cmd', `Commands run · ${s.commandCount}${s.commandCount > s.commands.length ? ` (last ${s.commands.length} shown)` : ''}`, h('div', { class: 'scroll', 'data-scroll': 'cmd' }, s.commands.length
+    ? s.commands.map((c) => toolEvent(c, 'c', s.live)) : none('None yet.')));
+}
+
+function sessionPanel(s) {
   const rows = [['Title', s.title], ['Model', s.model], ['Effort', s.effort], ['Permissions', s.permissionMode],
     ['Folder', s.cwd], ['Git branch', s.gitBranch], ['App', s.entrypoint], ['Version', s.version], ['Process', s.pid],
     ['Started', s.startTs && new Date(s.startTs).toLocaleString()], ['Compactions', s.compactions], ['Session ID', s.id]];
-  return h('div', { class: 'col' },
-    panel('write', `Files touched · ${s.files.length}`, h('div', { class: 'scroll', 'data-scroll': 'files' }, s.files.length
-      ? s.files.map((f) => h('div', { class: 'row', title: f.path },
-        h('span', { style: `color:${color(f.writes || f.edits ? 'write' : 'read')}` }, icon(f.writes || f.edits ? 'write' : 'read', 14)),
-        h('span', { class: 'mono clip' }, f.path.split(/[\\/]/).pop()), h('span', { class: 'spacer' }),
-        h('span', { class: 'dim mono' }, [f.writes && `${f.writes} write`, f.edits && `${f.edits} edit`, f.reads && `${f.reads} read`].filter(Boolean).join(', '))))
-      : none('None yet.'))),
-    panel('cmd', `Commands run · ${s.commandCount}${s.commandCount > s.commands.length ? ` (last ${s.commands.length} shown)` : ''}`, h('div', { class: 'scroll', 'data-scroll': 'cmd' }, s.commands.length
-      ? s.commands.map((c) => toolEvent(c, 'c', s.live)) : none('None yet.'))),
-    panel('system', 'Session', h('dl', { class: 'kv' }, rows.filter((r) => r[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))]))));
+  return panel('system', 'Session', h('dl', { class: 'kv' }, rows.filter((r) => r[1]).map(([k, v]) => [h('dt', {}, k), h('dd', {}, String(v))])));
 }
 
 function render() {
@@ -997,7 +1004,11 @@ function render() {
     part('agents', J([board, showRemoved, ten, s.agents.map((a) => [a.rev, a.doing, a.tokens.output, a.contextTokens, a.errors, !!a.report])]), () => agentPanel(s)),
     [layout.split,
       part('feed', J([filter, search, feedLimit, s.live, s.rev]), () => feedPanel(s)),
-      part('side', J([s.files, s.live, s.commandCount, s.commands.filter((c) => c.done).length, s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs]), () => side(s))],
+      // Three parts, so a file being read doesn't rebuild the list of commands, and the other way round.
+      h('div', { class: 'col' },
+        part('files', J(s.files), () => filesPanel(s)),
+        part('commands', J([s.live, s.commandCount, s.commands.map((c) => [c.n, c.done])]), () => commandsPanel(s)),
+        part('session', J([s.title, s.model, s.effort, s.permissionMode, s.cwd, s.gitBranch, s.version, s.pid, s.compactions, s.entrypoint, s.startTs, s.id]), () => sessionPanel(s)))],
   ];
   if (!fresh.length) { busyNow = s.status === 'busy'; document.body.classList.toggle('busy', busyNow); return heartbeat(); }
 

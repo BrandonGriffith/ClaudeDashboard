@@ -215,14 +215,16 @@ function addUser(s, o, ts) {
   addPrompt(s, content, o.origin, ts);
 }
 
+const contextOf = (u) => (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+
 function addAssistant(s, o, ts) {
   const m = o.message || {};
   if (m.model && m.model !== '<synthetic>') s.meta.model = m.model;
   if (o.effort) s.meta.effort = o.effort;
   if (m.usage && m.model !== '<synthetic>') {
     s.messages.set(m.id || o.uuid, m.usage); // one message spans several log lines
-    s.contextTokens = (m.usage.input_tokens || 0) + (m.usage.cache_read_input_tokens || 0) +
-      (m.usage.cache_creation_input_tokens || 0);
+    // A few replies are logged with every count at 0. The context did not empty, so those are left out.
+    s.contextTokens = contextOf(m.usage) || s.contextTokens;
   }
   s.lastStop = m.stop_reason ?? null;
   // The app ticks off the step in progress when a reply ends normally, without logging it. Do the same.
@@ -591,11 +593,8 @@ function sessionState(t, live, transcripts, agentFiles) {
       compactions: s.compactions,
       // At most 120 points spread over the whole session (always with the first and the latest reply), for the
       // context and output charts. `n` is the reply's number.
-      history: sample([...s.messages.values()], 120).map(([u, n]) => ({
-        n,
-        context: (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0),
-        output: u.output_tokens || 0,
-      })),
+      history: sample([...s.messages.values()].map((u, i) => ({ n: i + 1, context: contextOf(u), output: u.output_tokens || 0 }))
+        .filter((p) => p.context), 120).map(([p]) => p),
       turns: s.turns,
       errors: s.errors,
       toolCounts: s.toolCounts,
