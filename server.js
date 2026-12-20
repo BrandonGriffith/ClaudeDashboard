@@ -51,9 +51,13 @@ const statSafe = (file) => {
 // ---------- incremental log parsing ----------
 
 const logs = new Map(); // file -> parser state
+const RUN = Date.now().toString(36);
+let logNumber = 0;
 
 function newState() {
   return {
+    id: `${RUN}-${++logNumber}`, rev: 0, // which reading of the log this is, and a number that rises with every change to an event
+    notices: new Map(), // task id -> the last notice about it
     offset: 0, rest: Buffer.alloc(0),
     events: [], tools: new Map(), messages: new Map(), files: new Map(),
     meta: {}, plan: null, firstTs: null, lastTs: null, lastStop: null, lastKind: null,
@@ -99,7 +103,8 @@ function forgetOldLogs(now) {
 
 function addEvent(s, ev) {
   s.events.push(ev);
-  s.eventCount++; // every event ever, as older ones are dropped from the list
+  ev.n = ++s.eventCount; // every event ever, as older ones are dropped from the list
+  ev.rev = ++s.rev;
   if (s.events.length > MAX_EVENTS * 2) s.events.splice(0, s.events.length - MAX_EVENTS);
 }
 
@@ -134,8 +139,12 @@ const VOICE_PREFIX = /^Spoken on a voice call, by a caller who may not know of t
 // Only what a person sent counts as yours; sub-agent reports and task notices are shown as system lines.
 function addPrompt(s, content, origin, ts) {
   const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : content || [];
-  let text = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n')
-    .replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').trim();
+  const raw = blocks.filter((b) => b.type === 'text').map((b) => b.text).join('\n');
+  for (const [, note] of raw.matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)) {
+    const id = tagged(note, 'task-id'), status = tagged(note, 'status');
+    if (id && status) s.notices.set(id, { ts, status, waiting: /is waiting on its own/.test(tagged(note, 'summary') || '') });
+  }
+  let text = raw.replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').trim();
   if (!text) return;
   if (/^<command-(name|message)>/.test(text)) text = commandLine(text) || text; // a skill you started: "/name what you typed"
   const from = origin?.kind || 'human';
@@ -187,6 +196,7 @@ function addUser(s, o, ts) {
       call.endTs = ts;
       call.result = clip(out ?? '', 2000);
       call.isError = !!b.is_error;
+      call.rev = ++s.rev;
       if (b.is_error) s.errors++;
       s.lastKind = 'tool_result';
     }
@@ -196,7 +206,7 @@ function addUser(s, o, ts) {
   // A new message of yours means any tool call still open was interrupted.
   if ((o.origin?.kind || 'human') === 'human') {
     for (const call of s.tools.values()) {
-      if (!call.done) Object.assign(call, { done: true, endTs: call.ts, result: '(interrupted: no result)' });
+      if (!call.done) Object.assign(call, { done: true, rev: ++s.rev, endTs: call.ts, result: '(interrupted: no result)' });
     }
   }
   addPrompt(s, content, o.origin, ts);
@@ -389,7 +399,8 @@ function findAgentLogs(dir, out = []) {
   return out;
 }
 
-function agentsFor(t, main, alive, files) {
+function agentsFor(t, main, info, files) {
+  const alive = !!info;
   const dir = path.join(path.dirname(t.file), t.id, 'subagents');
   return files.map((file) => {
     const s = readLog(file);
@@ -398,8 +409,15 @@ function agentsFor(t, main, alive, files) {
     const parent = meta.toolUseId ? main.tools.get(meta.toolUseId) : null;
     const pending = pendingCalls(s);
     const ended = !pending.length && (s.lastStop === 'end_turn' || !!s.handback);
+    // What the session was told about it. A sub-agent that waits for its own background work ends its reply like a
+    // finished one does, but it carries on later; one that was stopped just goes quiet.
+    const note = main.notices.get(path.basename(file, '.jsonl').slice(6));
+    const last = note && note.ts >= (s.lastTs || 0) ? note.status : null;
     let status;
-    if (meta.finished || ended) status = 'finished';
+    if (last === 'killed' || last === 'stopped') status = 'stopped';
+    else if (last === 'failed') status = 'failed';
+    else if (note?.waiting && !meta.finished && alive && note.ts >= (info.startedAt || 0)) status = 'running';
+    else if (meta.finished || ended) status = 'finished';
     else if (parent?.done && parent.isError) status = 'failed';
     else if (alive && Date.now() - s.mtime < 10 * 60 * 1000) status = 'running';
     else status = 'stopped';
@@ -442,7 +460,8 @@ function activity(s) {
 // The page asks every 2 seconds, but the logs usually haven't changed. Building the whole answer (often half a
 // megabyte) just to find it is the same costs the processor for nothing, so it is kept and reused until a log
 // file, a running session or the minute changes (a sub-agent counts as running for 10 minutes after its last line).
-const replies = new Map(); // session asked for -> { key, body, tag }
+// Of the main session's events, the page is only sent the ones it doesn't have yet (see stateBody).
+const replies = new Map(); // session asked for -> { key, base, events, log, tag }
 function stateResponse(id) {
   const live = liveSessions();
   const transcripts = allTranscripts();
@@ -459,11 +478,26 @@ function stateResponse(id) {
   forgetOldLogs(now);
   const cached = replies.get(id);
   if (cached?.key === key) return cached;
-  const body = JSON.stringify(sessionState(t, live, transcripts, agentFiles));
-  const answer = { key, body, tag: crypto.createHash('sha1').update(body).digest('hex') };
+  const state = sessionState(t, live, transcripts, agentFiles);
+  const base = JSON.stringify(state);
+  // (Any change to an event changes session.rev, so the tag covers the events too.)
+  const answer = {
+    key, base, log: state.session?.log, events: t ? readEvents(t.file) : [],
+    tag: crypto.createHash('sha1').update(base).digest('hex'),
+  };
   if (replies.size > 8) replies.clear();
   replies.set(id, answer);
   return answer;
+}
+
+const readEvents = (file) => logs.get(file).events.slice(-MAX_EVENTS);
+
+// The answer as text. A page that already has this log's events up to number `rev` gets only the newer or changed
+// ones, marked "partial"; any other page gets them all.
+function stateBody({ base, events, log }, pageLog, rev) {
+  const partial = !!log && pageLog === log && /^\d+$/.test(rev);
+  const send = partial ? events.filter((e) => e.rev > +rev) : events;
+  return `{"partial":${partial},"firstEvent":${events[0]?.n ?? 0},"events":${JSON.stringify(send)},${base.slice(1)}`;
 }
 
 // A session that was asked for is never swapped for a different one.
@@ -473,7 +507,7 @@ function sessionState(t, live, transcripts, agentFiles) {
 
   const s = readLog(t.file);
   const info = live.get(t.id);
-  const agents = agentsFor(t, s, !!info, agentFiles);
+  const agents = agentsFor(t, s, info, agentFiles);
   let now = activity(s);
   if (!info) now = { state: 'closed', since: s.lastTs };
   else if (info.status === 'idle') now = { state: 'waiting', since: s.lastTs };
@@ -482,6 +516,8 @@ function sessionState(t, live, transcripts, agentFiles) {
     sessions,
     session: {
       id: t.id,
+      log: s.id,
+      rev: s.rev,
       title: info?.name || s.meta.title || titleOf(t),
       ...s.meta,
       live: !!info,
@@ -505,9 +541,7 @@ function sessionState(t, live, transcripts, agentFiles) {
       plan: s.plan,
       files: [...s.files.values()].sort((a, b) => b.ts - a.ts),
       commandCount: (s.toolCounts.Bash || 0) + (s.toolCounts.PowerShell || 0),
-      commands: [...s.tools.values()].filter((c) => c.name === 'Bash' || c.name === 'PowerShell').slice(-60).reverse(),
       eventCount: s.eventCount,
-      events: s.events.slice(-MAX_EVENTS),
       agents,
     },
   };
@@ -519,6 +553,13 @@ const server = http.createServer((req, res) => {
   // Only answer requests addressed to this PC, so other websites can't read the logs.
   const host = (req.headers.host || '').toLowerCase();
   if (![`localhost:${port}`, `127.0.0.1:${port}`].includes(host)) {
+    res.writeHead(403).end('Forbidden');
+    return;
+  }
+  // Nor may they make a hidden request, which can't read anything but could wake the dashboard from standby.
+  // Opening it from a link is fine.
+  const from = req.headers['sec-fetch-site'];
+  if (from && from !== 'same-origin' && from !== 'none' && req.headers['sec-fetch-dest'] !== 'document') {
     res.writeHead(403).end('Forbidden');
     return;
   }
@@ -564,9 +605,9 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/api/ping') return send(200, 'application/json', JSON.stringify({ app: APP }));
     if (url.pathname === '/api/state') {
       if (standby) return send(503, 'text/plain', 'Shut down', { 'X-Standby-Ms': String(Math.max(0, standbyUntil - Date.now())) });
-      const { body, tag } = stateResponse(url.searchParams.get('session') || '');
-      if (url.searchParams.get('have') === tag) return send(204, 'application/json', '');
-      return send(200, 'application/json', body, { 'X-State': tag });
+      const q = url.searchParams, answer = stateResponse(q.get('session') || '');
+      if (q.get('have') === answer.tag) return send(204, 'application/json', '');
+      return send(200, 'application/json', stateBody(answer, q.get('log'), q.get('rev')), { 'X-State': answer.tag });
     }
     send(404, 'text/plain', 'Not found');
   } catch (e) {
@@ -633,4 +674,4 @@ async function main() {
 }
 
 if (require.main === module) main();
-else module.exports = { server, newState, addEntry, addEvent, stateResponse, FIRST_PORT, PROJECTS_DIR, MAX_EVENTS }; // for the tests
+else module.exports = { server, newState, addEntry, addEvent, stateResponse, stateBody, FIRST_PORT, PROJECTS_DIR, MAX_EVENTS }; // for the tests

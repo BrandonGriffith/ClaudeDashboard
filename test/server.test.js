@@ -11,7 +11,7 @@ const path = require('path');
 // The tests use an empty home folder of their own, never your real logs. It must be set before the server is loaded.
 const home = fs.mkdtempSync(path.join(os.tmpdir(), 'claude-dashboard-test-'));
 process.env.HOME = process.env.USERPROFILE = home;
-const { server, newState, addEntry, stateResponse, FIRST_PORT, PROJECTS_DIR, MAX_EVENTS } = require('../server.js');
+const { server, newState, addEntry, stateResponse, stateBody, FIRST_PORT, PROJECTS_DIR, MAX_EVENTS } = require('../server.js');
 assert.ok(PROJECTS_DIR.startsWith(home));
 test.after(() => fs.rmSync(home, { recursive: true, force: true }));
 
@@ -30,7 +30,13 @@ function writeLog(entries) {
   const file = path.join(dir, id + '.jsonl');
   const add = (more) => fs.appendFileSync(file, more.map((e) => JSON.stringify(e) + '\n').join(''));
   add(entries);
-  return { id, add, state: () => JSON.parse(stateResponse(id).body) };
+  const agent = (name, more, meta) => {
+    const sub = path.join(dir, id, 'subagents');
+    fs.mkdirSync(sub, { recursive: true });
+    fs.appendFileSync(path.join(sub, `agent-${name}.jsonl`), more.map((e) => JSON.stringify(e) + '\n').join(''));
+    fs.writeFileSync(path.join(sub, `agent-${name}.meta.json`), JSON.stringify(meta || {}));
+  };
+  return { id, add, agent, state: (log, rev) => JSON.parse(stateBody(stateResponse(id), log, rev)) };
 }
 
 test('app commands are system lines, not your messages', () => {
@@ -53,12 +59,12 @@ test('a skill you start counts as your message', () => {
 
 test('counts keep rising after the lists reach their limit', () => {
   const log = writeLog(Array.from({ length: MAX_EVENTS + 50 }, (_, i) => tool('t' + i, 'Bash', { command: 'echo ' + i })));
-  const before = log.state().session;
+  const before = log.state();
   log.add([tool('last', 'Bash', { command: 'echo last' })]);
-  const after = log.state().session;
+  const after = log.state();
   assert.equal(after.events.length, before.events.length);
-  assert.equal(after.eventCount, before.eventCount + 1);
-  assert.equal(after.commandCount, MAX_EVENTS + 51);
+  assert.equal(after.session.eventCount, before.session.eventCount + 1);
+  assert.equal(after.session.commandCount, MAX_EVENTS + 51);
 });
 
 test('the picker shows the newest title of a renamed session', () => {
@@ -71,10 +77,42 @@ test('the picker shows the newest title of a renamed session', () => {
   assert.equal(title(), 'New "name"');
 });
 
+test('a page that has the events only gets the new and changed ones', () => {
+  const log = writeLog([user('Hi'), tool('t1', 'Bash', { command: 'ls' })]);
+  const first = log.state();
+  assert.deepEqual([first.partial, first.events.length], [false, 2]);
+  const { log: name, rev } = first.session;
+  log.add([user([{ type: 'tool_result', tool_use_id: 't1', content: 'done' }]), tool('t2', 'Read', { file_path: 'a' })]);
+  const next = log.state(name, String(rev));
+  assert.equal(next.partial, true);
+  assert.deepEqual(next.events.map((e) => [e.id, e.done]), [['t1', true], ['t2', false]]);
+  assert.deepEqual(log.state(name, String(next.session.rev)).events, []);
+  // A page that followed another log (or an earlier run of the server) gets everything.
+  for (const other of [['other-1', '1'], [name, 'x'], [null, null]]) assert.equal(log.state(...other).events.length, 3);
+});
+
+test('a sub-agent waiting for its own background work is running, a stopped one is not', () => {
+  const now = new Date().toISOString(), later = new Date(Date.now() + 1000).toISOString();
+  const done = { type: 'assistant', timestamp: now, message: { stop_reason: 'end_turn', content: [{ type: 'text', text: 'Waiting' }] } };
+  const notice = (id, status, summary) => user(`<task-notification><task-id>${id}</task-id><status>${status}</status><summary>${summary}</summary></task-notification>`,
+    { timestamp: later, origin: { kind: 'task-notification' } });
+  const log = writeLog([user('Go'), notice('a', 'completed', 'Agent "A" is waiting on its own background work'), notice('b', 'killed', 'Agent "B" was stopped')]);
+  const sessions = path.join(home, '.claude', 'sessions');
+  fs.mkdirSync(sessions, { recursive: true });
+  fs.writeFileSync(path.join(sessions, '1.json'), JSON.stringify({ sessionId: log.id, pid: process.pid, status: 'busy', startedAt: Date.now() - 1000 }));
+  log.agent('a', [done]);
+  log.agent('b', [{ ...tool('x', 'Bash', { command: 'sleep 99' }), timestamp: now }]);
+  log.agent('c', [done]);
+  const status = () => Object.fromEntries(log.state().session.agents.map((a) => [a.id, a.status]));
+  assert.deepEqual(status(), { a: 'running', b: 'stopped', c: 'finished' });
+  log.add([notice('a', 'completed', 'Agent "A" finished')]);
+  assert.equal(status().a, 'finished');
+});
+
 test('the server survives bad addresses and refuses other hosts', async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
-  const get = (p, host = `127.0.0.1:${FIRST_PORT}`, method = 'GET') => new Promise((done, fail) => {
-    http.request({ host: '127.0.0.1', port: server.address().port, path: p, method, headers: { host } }, (res) => { res.resume(); done(res); }).on('error', fail).end();
+  const get = (p, host = `127.0.0.1:${FIRST_PORT}`, method = 'GET', headers = {}) => new Promise((done, fail) => {
+    http.request({ host: '127.0.0.1', port: server.address().port, path: p, method, headers: { host, ...headers } }, (res) => { res.resume(); done(res); }).on('error', fail).end();
   });
   try {
     assert.equal((await get('//')).statusCode, 400);
@@ -82,6 +120,11 @@ test('the server survives bad addresses and refuses other hosts', async () => {
     assert.equal((await get('/api/state', 'evil.example')).statusCode, 403);
     assert.equal((await get('/api/shutdown', undefined, 'POST')).statusCode, 403);
     assert.equal((await get('/')).headers['x-frame-options'], 'DENY');
+    const from = (site, dest) => get('/', undefined, 'GET', { 'sec-fetch-site': site, 'sec-fetch-dest': dest }).then((res) => res.statusCode);
+    assert.equal(await from('cross-site', 'image'), 403); // a hidden request by another website
+    assert.equal(await from('same-site', 'empty'), 403); // one by another project on this PC
+    assert.equal(await from('cross-site', 'document'), 200); // a link to the dashboard
+    assert.equal(await from('none', 'document'), 200); // typed in, or opened by Claude
   } finally {
     server.close();
     server.closeAllConnections();

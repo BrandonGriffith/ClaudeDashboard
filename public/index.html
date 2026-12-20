@@ -146,6 +146,9 @@
     background:color-mix(in srgb,var(--c) 17%,transparent); border:1px solid color-mix(in srgb,var(--c) 45%,transparent); }
   .ev.pending .node { animation:pulse 1.2s infinite; animation-delay:var(--phase); }
   .ev .card { min-width:0; padding:3px 0; }
+  /* Rows out of view aren't laid out, which halves the time a redraw takes. Not in a list you have scrolled: the
+     guessed heights could make it jump. Not for a running row: its spreading ring would be cut off. */
+  .feed:not(.scrolled) > .ev:not(.pending), .scroll:not(.scrolled) > .ev:not(.pending) { content-visibility:auto; contain-intrinsic-size:auto 48px; }
   .ev.user .card, .ev.text .card { background:color-mix(in srgb,var(--c) 9%,transparent); border-radius:10px; padding:6px 10px; }
   .ev .body { white-space:pre-wrap; overflow-wrap:anywhere; max-height:260px; overflow:auto; }
   .who { font-size:11px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; }
@@ -325,11 +328,16 @@ function make(el, attrs, kids) {
 const h = (tag, attrs, ...kids) => make(document.createElement(tag), attrs, kids);
 const g = (tag, attrs, ...kids) => make(document.createElementNS('http://www.w3.org/2000/svg', tag), attrs, kids);
 
-function fold(key, summary, ...body) {
+// `body` is a function, only called once the part is open: most are never opened, and building them all was most of the work.
+function fold(key, summary, body) {
   const sm = h('summary', {}, summary);
-  const d = h('details', { open: open.has(key) ? '' : null }, sm, ...body);
-  sm.onclick = () => { d._user = true; };
+  const d = h('details', { open: open.has(key) ? '' : null }, sm);
+  let built = false;
+  const fill = () => { if (!built) { built = true; d.append(...[body()].flat(Infinity).filter(Boolean)); } };
+  if (open.has(key)) fill();
+  sm.onclick = () => { d._user = true; fill(); };
   d.ontoggle = () => {
+    if (d.open) fill();
     d.open ? open.add(key) : open.delete(key);
     // Unfold only when the user opened it, not when a redraw puts it back.
     if (d.open && d._user && !RM.matches) {
@@ -811,11 +819,11 @@ function toolEvent(e, key) {
     e.isError ? h('span', { style: 'color:var(--bad)' }, '✕ error') : null,
     h('span', { class: 'dim mono', title: clock(e.ts) }, e.done ? dur(e.endTs - e.ts) : 'running…'));
   return inn(h('div', { class: 'ev' + (e.done ? '' : ' pending') }, node(k, e.isError ? 'var(--bad)' : color(k)),
-    h('div', { class: 'card' }, fold(key + e.id, head,
+    h('div', { class: 'card' }, fold(key + e.id, head, () => [
       e.note ? h('div', { class: 'dim' }, e.note) : null,
       h('div', { class: 'who' }, clock(e.ts)),
       h('pre', { 'data-scroll': key + e.id + 'in' }, e.input),
-      e.done ? h('pre', { 'data-scroll': key + e.id + 'out' }, e.result || '(no output)') : null))), 'slide', key + e.id);
+      e.done ? h('pre', { 'data-scroll': key + e.id + 'out' }, e.result || '(no output)') : null]))), 'slide', key + e.id);
 }
 
 function event(e, key) {
@@ -831,7 +839,7 @@ function agentCard(a) {
   const [col, ico] = STATUS[a.status];
   const tools = Object.values(a.toolCounts).reduce((x, y) => x + y, 0);
   const doing = a.doing && (a.doing.state === 'tool'
-    ? a.doing.calls.map((c) => `${toolName(c.name)}: ${c.note || c.summary}`).join(' | ') : 'Thinking / writing…');
+    ? a.doing.calls.map((c) => `${toolName(c.name)}: ${c.note || c.summary}`).join(' | ') : a.doing.state === 'waiting' ? 'Waiting for its own background work…' : 'Thinking / writing…');
   const kinds = {};
   for (const [n, c] of Object.entries(a.toolCounts)) kinds[kindOf(n)] = (kinds[kindOf(n)] || 0) + c;
   return inn(h('div', { class: `agent ${a.status}`, style: `--c:${a.who.color}` },
@@ -844,10 +852,10 @@ function agentCard(a) {
     tools ? h('div', { style: 'display:flex;gap:2px;height:7px;margin-top:6px' }, KINDS.filter(([k]) => kinds[k]).map(([k, label]) =>
       h('span', { style: `flex:${kinds[k]};background:${color(k)};border-radius:3px`, 'data-tip': `${label}: ${kinds[k]}` }))) : null,
     doing ? h('div', { class: 'row', style: 'margin-top:6px' }, h('span', { class: 'dot busy' }), h('span', { class: 'mono clip' }, doing)) : null,
-    fold('p' + a.id, h('span', { class: 'dim' }, '▸ Task it was given'), h('pre', {}, a.prompt || '(none)')),
+    fold('p' + a.id, h('span', { class: 'dim' }, '▸ Task it was given'), () => h('pre', {}, a.prompt || '(none)')),
     fold('t' + a.id, h('span', { class: 'dim' }, `▸ Everything it did (${a.events.length})`),
-      h('div', { class: 'scroll', 'data-scroll': 't' + a.id }, a.events.map((e) => event(e, a.id)))),
-    a.report ? fold('r' + a.id, h('span', { class: 'dim' }, '▸ Final report'), h('pre', {}, a.report)) : null), 'rise', 'agent:' + a.id);
+      () => h('div', { class: 'scroll', 'data-scroll': 't' + a.id }, a.events.map((e) => event(e, a.id)))),
+    a.report ? fold('r' + a.id, h('span', { class: 'dim' }, '▸ Final report'), () => h('pre', {}, a.report)) : null), 'rise', 'agent:' + a.id);
 }
 
 // When each sub-agent ran, on one shared time axis.
@@ -948,7 +956,8 @@ function render() {
     layout = { grid1: h('div', { class: 'grid' }), grid2: h('div', { class: 'grid' }), split: h('div', { class: 'split' }) };
     main.replaceChildren();
   }
-  const ten = s.live ? Math.floor(Date.now() / 10000) : 0, board = s.agents.map((a) => [a.id, a.status, onBoard(a)]);
+  // (Only a running sub-agent has anything in that panel that moves with time.)
+  const ten = s.live && working(s) ? Math.floor(Date.now() / 10000) : 0, board = s.agents.map((a) => [a.id, a.status, onBoard(a)]);
   const J = JSON.stringify, fresh = [];
   const part = (key, sig, build) => {
     const old = parts.get(key);
@@ -991,7 +1000,7 @@ function render() {
   });
   place(main, tree);
   // Setting scrollTop makes the browser lay the page out, so only do it for boxes that were scrolled.
-  for (const f of fresh) for (const el of f.querySelectorAll('[data-scroll]')) if (scroll.has(el.dataset.scroll)) el.scrollTop = scroll.get(el.dataset.scroll);
+  for (const f of fresh) for (const el of f.querySelectorAll('[data-scroll]')) if (scroll.has(el.dataset.scroll)) { el.classList.add('scrolled'); el.scrollTop = scroll.get(el.dataset.scroll); }
   window.scrollTo(0, y);
   if (typing && !document.getElementById('search').matches(':focus')) { const box = document.getElementById('search'); box.focus(); box.setSelectionRange(...typing); }
   busyNow = s.status === 'busy';
@@ -1010,6 +1019,9 @@ function heartbeat() {
   b.animate([{ transform: 'translateX(0) scaleX(0)', opacity: 1 }, { transform: 'translateX(40%) scaleX(.35)', opacity: 1, offset: .5 }, { transform: 'translateX(100%) scaleX(0)', opacity: 0 }],
     { duration: busyNow ? 900 : 1500, easing: 'ease-in-out' });
 }
+
+// As soon as a list is scrolled, lay out all its rows, so its position stays exact (see .ev in the styles).
+document.addEventListener('scroll', (e) => { if (e.target.matches?.('.feed, .scroll')) e.target.classList.add('scrolled'); }, true);
 
 // A ring spreads from every click.
 document.addEventListener('pointerdown', (e) => {
@@ -1079,27 +1091,44 @@ document.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
 document.addEventListener('pointerdown', () => { pressed = true; });
 for (const type of ['pointerup', 'pointercancel', 'blur']) addEventListener(type, () => { pressed = false; });
 
+// Put the new and changed events into the list this page already has.
+function withEvents(data) {
+  const s = data.session;
+  if (!s) return data;
+  s.events = data.events;
+  if (data.partial) {
+    const all = new Map(state.session.events.map((e) => [e.n, e]));
+    for (const e of data.events) all.set(e.n, e);
+    s.events = [...all.values()].filter((e) => e.n >= data.firstEvent).sort((a, b) => a.n - b.n);
+  }
+  s.commands = s.events.filter((e) => e.name === 'Bash' || e.name === 'PowerShell').slice(-60).reverse();
+  return data;
+}
+
 async function poll() {
   if (stopped) return;
-  const asked = sessionId;
+  const asked = sessionId, conn = document.getElementById('conn'), mine = state?.session;
   try {
     // A request that hangs is given up after 10 s, so one stuck answer can't stop updates for good.
-    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}`, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}${mine ? `&log=${mine.log}&rev=${mine.rev}` : ''}`, { signal: AbortSignal.timeout(10000) });
     if (stopped) return; // the Shut down button got there first
     if (res.status === 503) return showStopped(+res.headers.get('X-Standby-Ms')); // shut down from another tab
     if (!res.ok) { document.getElementById('conn').textContent = `server error (${res.status})`; return; }
     const changed = res.status !== 204;
     const data = changed ? await res.json() : state;
     if (asked !== sessionId) return;
+    if (data?.partial && changed && state?.session !== mine) return; // another answer got in first: these events belong to the older list
     // Redraw when something changed. If nothing did, only redraw (at most every 10 s) to keep running timers moving.
     const timers = !changed && data?.session?.live && data.session.status === 'busy' && Date.now() - lastDraw > 10000;
-    if ((changed || timers) && !pressed && !String(getSelection())) {
-      state = data;
+    const selecting = !!String(getSelection());
+    if ((changed || timers) && !pressed && !selecting) {
+      state = changed ? withEvents(data) : data;
       if (changed) have = res.headers.get('X-State');
       lastDraw = Date.now();
       render();
     }
-    document.getElementById('conn').textContent = 'updated ' + new Date().toLocaleTimeString();
+    // Say so when new activity is being held back, instead of claiming to be up to date.
+    conn.textContent = changed && selecting ? 'on hold while text is selected' : `${paused ? 'paused · ' : ''}updated ${new Date().toLocaleTimeString()}`;
   } catch {
     if (!stopped) document.getElementById('conn').textContent = 'server not reachable';
   }
@@ -1114,6 +1143,8 @@ document.getElementById('pause').onclick = (e) => {
   paused = !paused;
   e.target.textContent = paused ? 'Resume' : 'Pause';
   e.target.classList.toggle('on', paused);
+  if (paused) document.getElementById('conn').textContent = `paused at ${new Date().toLocaleTimeString()}`;
+  else poll(); // catch up at once
 };
 document.getElementById('shutdown').onclick = async (e) => {
   e.target.disabled = true;
