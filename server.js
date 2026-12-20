@@ -53,10 +53,11 @@ const statSafe = (file) => {
 const logs = new Map(); // file -> parser state
 const RUN = Date.now().toString(36);
 let logNumber = 0;
+let revision = 0; // rises with every change to an event in any log, so one number says how much a page has seen
 
 function newState() {
   return {
-    id: `${RUN}-${++logNumber}`, rev: 0, // which reading of the log this is, and a number that rises with every change to an event
+    id: `${RUN}-${++logNumber}`, rev: ++revision, // which reading of the log this is, and the revision of its last change
     notices: new Map(), // task id -> the last notice about it
     offset: 0, rest: Buffer.alloc(0),
     events: [], tools: new Map(), messages: new Map(), files: new Map(),
@@ -104,7 +105,7 @@ function forgetOldLogs(now) {
 function addEvent(s, ev) {
   s.events.push(ev);
   ev.n = ++s.eventCount; // every event ever, as older ones are dropped from the list
-  ev.rev = ++s.rev;
+  ev.rev = s.rev = ++revision;
   if (s.events.length > MAX_EVENTS * 2) s.events.splice(0, s.events.length - MAX_EVENTS);
 }
 
@@ -145,8 +146,10 @@ function addPrompt(s, content, origin, ts) {
     if (id && status) s.notices.set(id, { ts, status, waiting: /is waiting on its own/.test(tagged(note, 'summary') || '') });
   }
   let text = raw.replace(/<system-reminder[^>]*>[\s\S]*?<\/system-reminder[^>]*>/g, '').trim();
-  if (!text) return;
   if (/^<command-(name|message)>/.test(text)) text = commandLine(text) || text; // a skill you started: "/name what you typed"
+  const images = blocks.filter((b) => b.type === 'image').length;
+  if (images) text = `${text}\n[${images > 1 ? `${images} images` : 'image'}]`.trim();
+  if (!text) return;
   const from = origin?.kind || 'human';
   if (from === 'peer') {
     addEvent(s, { kind: 'system', ts, text: clip(`A sub-agent reported back: ${origin.handbackReportText || ''}`, 600) });
@@ -196,7 +199,7 @@ function addUser(s, o, ts) {
       call.endTs = ts;
       call.result = clip(out ?? '', 2000);
       call.isError = !!b.is_error;
-      call.rev = ++s.rev;
+      call.rev = s.rev = ++revision;
       if (b.is_error) s.errors++;
       s.lastKind = 'tool_result';
     }
@@ -206,7 +209,7 @@ function addUser(s, o, ts) {
   // A new message of yours means any tool call still open was interrupted.
   if ((o.origin?.kind || 'human') === 'human') {
     for (const call of s.tools.values()) {
-      if (!call.done) Object.assign(call, { done: true, rev: ++s.rev, endTs: call.ts, result: '(interrupted: no result)' });
+      if (!call.done) Object.assign(call, { done: true, rev: s.rev = ++revision, endTs: call.ts, result: '(interrupted: no result)' });
     }
   }
   addPrompt(s, content, o.origin, ts);
@@ -460,10 +463,13 @@ function agentsFor(t, main, info, files) {
       contextTokens: s.contextTokens,
       toolCounts: s.toolCounts,
       errors: s.errors,
-      prompt: first?.text || '',
-      report: status === 'running' ? '' : s.handback || texts.at(-1)?.text || '',
       rev: s.rev,
-      events: s.events.filter((e) => e !== first).slice(-MAX_AGENT_EVENTS),
+      // The long part. It is only sent when it changed (see stateBody).
+      log: {
+        prompt: first?.text || '',
+        report: s.handback || texts.at(-1)?.text || '',
+        events: s.events.filter((e) => e !== first).slice(-MAX_AGENT_EVENTS),
+      },
     };
   }).filter(Boolean).sort((a, b) => (b.startTs || 0) - (a.startTs || 0));
 }
@@ -481,8 +487,8 @@ function activity(s) {
 // The page asks every 2 seconds, but the logs usually haven't changed. Building the whole answer (often half a
 // megabyte) just to find it is the same costs the processor for nothing, so it is kept and reused until a log
 // file, a running session or the minute changes (a sub-agent only counts as running for so long after its last line).
-// Of the main session's events, the page is only sent the ones it doesn't have yet (see stateBody).
-const replies = new Map(); // session asked for -> { key, base, events, log, tag }
+// Of the events, the page is only sent the ones it doesn't have yet (see stateBody).
+const replies = new Map(); // session asked for -> { key, base, events, agentLogs, log, tag }
 function stateResponse(id) {
   const live = liveSessions();
   const transcripts = allTranscripts();
@@ -500,10 +506,15 @@ function stateResponse(id) {
   const cached = replies.get(id);
   if (cached?.key === key) return cached;
   const state = sessionState(t, live, transcripts, agentFiles);
+  const agentLogs = (state.session?.agents || []).map((a) => {
+    const { log } = a;
+    delete a.log;
+    return { id: a.id, rev: a.rev, ...log };
+  });
   const base = JSON.stringify(state);
-  // (Any change to an event changes session.rev, so the tag covers the events too.)
+  // (Any change to an event changes the `rev` of its session or sub-agent, so the tag covers the events too.)
   const answer = {
-    key, base, log: state.session?.log, events: t ? readEvents(t.file) : [],
+    key, base, log: state.session?.log, events: t ? readEvents(t.file) : [], agentLogs, seen: revision,
     tag: crypto.createHash('sha1').update(base).digest('hex'),
   };
   if (replies.size > 8) replies.clear();
@@ -513,12 +524,12 @@ function stateResponse(id) {
 
 const readEvents = (file) => logs.get(file).events.slice(-MAX_EVENTS);
 
-// The answer as text. A page that already has this log's events up to number `rev` gets only the newer or changed
-// ones, marked "partial"; any other page gets them all.
-function stateBody({ base, events, log }, pageLog, rev) {
+// The answer as text. A page that already has this session up to revision `rev` (the `seen` of its last answer) gets
+// only the newer or changed events and sub-agent logs, marked "partial"; any other page gets them all.
+function stateBody({ base, events, agentLogs, log, seen }, pageLog, rev) {
   const partial = !!log && pageLog === log && /^\d+$/.test(rev);
-  const send = partial ? events.filter((e) => e.rev > +rev) : events;
-  return `{"partial":${partial},"firstEvent":${events[0]?.n ?? 0},"events":${JSON.stringify(send)},${base.slice(1)}`;
+  const unseen = (list) => JSON.stringify(partial ? list.filter((x) => x.rev > +rev) : list);
+  return `{"partial":${partial},"seen":${seen},"firstEvent":${events[0]?.n ?? 0},"events":${unseen(events)},"agentLogs":${unseen(agentLogs)},${base.slice(1)}`;
 }
 
 // A session that was asked for is never swapped for a different one.
@@ -533,14 +544,18 @@ function sessionState(t, live, transcripts, agentFiles) {
   if (!info) now = { state: 'closed', since: s.lastTs };
   else if (info.status === 'idle') now = { state: 'waiting', since: s.lastTs };
 
+  // The same title in the picker as in the page's header, also just after a rename.
+  const title = info?.name || s.meta.title || titleOf(t), listed = sessions.find((x) => x.id === t.id);
+  if (listed) listed.title = title;
+
   return {
     sessions,
     session: {
       id: t.id,
       log: s.id,
       rev: s.rev,
-      title: info?.name || s.meta.title || titleOf(t),
       ...s.meta,
+      title,
       live: !!info,
       status: info?.status || 'not running',
       pid: info?.pid || null,

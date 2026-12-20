@@ -330,7 +330,7 @@ const g = (tag, attrs, ...kids) => make(document.createElementNS('http://www.w3.
 
 // `body` is a function, only called once the part is open: most are never opened, and building them all was most of the work.
 function fold(key, summary, body) {
-  const sm = h('summary', {}, summary);
+  const sm = h('summary', { 'data-focus': 'fold:' + key }, summary);
   const d = h('details', { open: open.has(key) ? '' : null }, sm);
   let built = false;
   const fill = () => { if (!built) { built = true; d.append(...[body()].flat(Infinity).filter(Boolean)); } };
@@ -878,7 +878,7 @@ function gantt(agents) {
 function agentPanel(s) {
   const list = s.agents.filter(onBoard);
   const removed = s.agents.filter((x) => leavesAt(x) && Date.now() >= leavesAt(x)).length;
-  const toggle = removed ? h('button', { style: 'align-self:center;margin-top:8px', onclick: () => { showRemoved = !showRemoved; render(); } },
+  const toggle = removed ? h('button', { 'data-focus': 'finished', style: 'align-self:center;margin-top:8px', onclick: () => { showRemoved = !showRemoved; render(); } },
     showRemoved ? 'Hide finished' : `Show ${removed} finished`) : null;
   return panel('agent', `Sub-agents · ${list.length}`, list.length
     ? [gantt(list), h('div', { class: 'agents' }, list.map(agentCard))]
@@ -898,12 +898,12 @@ function feedPanel(s) {
     const shown = s.events.filter(match).reverse();
     const older = shown.length - feedLimit;
     list.replaceChildren(...(shown.length ? shown.slice(0, feedLimit).map((e) => event(e, 'm', s.live)) : [h('div', { class: 'dim' }, 'Nothing to show.')]),
-      ...(older > 0 ? [h('button', { onclick: () => { feedLimit += 100; render(); } }, `Show older (${older} more)`)] : []));
+      ...(older > 0 ? [h('button', { 'data-focus': 'older', onclick: () => { feedLimit += 100; render(); } }, `Show older (${older} more)`)] : []));
   };
   fill();
   return panel('clock', 'Activity (newest first)',
     h('div', { class: 'row', style: 'flex-wrap:wrap;margin-bottom:10px' },
-      tabs.map(([k, label]) => h('button', { class: filter === k ? 'on' : '', onclick: () => { filter = k; render(); } }, label)),
+      tabs.map(([k, label]) => h('button', { 'data-focus': 'tab:' + k, class: filter === k ? 'on' : '', onclick: () => { filter = k; render(); } }, label)),
       h('input', { id: 'search', placeholder: 'Search…', value: search, style: 'flex:1 1 120px', oninput: (e) => { search = e.target.value; fill(); } })),
     list);
 }
@@ -958,6 +958,9 @@ function render() {
   // and their animations carry on undisturbed). Clocks shown in a panel move it along at most every 10 s.
   if (layoutFor !== s.id) {
     layoutFor = s.id; parts.clear();
+    // A search or filter for one session would hide things in the next one without you noticing.
+    if (viewOf && viewOf !== s.id) { open.clear(); resetMotion(); search = ''; filter = 'all'; feedLimit = 100; showRemoved = false; }
+    viewOf = s.id;
     layout = { grid1: h('div', { class: 'grid' }), grid2: h('div', { class: 'grid' }), split: h('div', { class: 'split' }) };
     main.replaceChildren();
   }
@@ -991,6 +994,7 @@ function render() {
   if (!fresh.length) { busyNow = s.status === 'busy'; document.body.classList.toggle('busy', busyNow); return heartbeat(); }
 
   const typing = document.activeElement?.id === 'search' && [document.activeElement.selectionStart, document.activeElement.selectionEnd];
+  const focused = main.contains(document.activeElement) && document.activeElement.dataset.focus;
   // (Boxes inside closed details are skipped: asking their position is very slow, and they aren't scrolled.)
   const scroll = new Map([...main.querySelectorAll('[data-scroll]')].filter((el) => !el.closest('details:not([open])'))
     .map((el) => [el.dataset.scroll, el.scrollTop]).filter(([, top]) => top));
@@ -1008,6 +1012,8 @@ function render() {
   for (const f of fresh) for (const el of f.querySelectorAll('[data-scroll]')) if (scroll.has(el.dataset.scroll)) { el.classList.add('scrolled'); el.scrollTop = scroll.get(el.dataset.scroll); }
   window.scrollTo(0, y);
   if (typing && !document.getElementById('search').matches(':focus')) { const box = document.getElementById('search'); box.focus(); box.setSelectionRange(...typing); }
+  // Whoever moves around with the keyboard keeps their place.
+  if (focused && !main.contains(document.activeElement)) main.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
   busyNow = s.status === 'busy';
   document.body.classList.toggle('busy', busyNow);
   for (const f of fresh) { enter(f); flashes(f); slides(f); }
@@ -1015,7 +1021,7 @@ function render() {
   heartbeat();
 }
 const parts = new Map();
-let layout = null, layoutFor = null, lastPick = '';
+let layout = null, layoutFor = null, viewOf = null, lastPick = '';
 
 // A light runs across the top edge on every refresh.
 function heartbeat() {
@@ -1096,7 +1102,7 @@ document.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
 document.addEventListener('pointerdown', () => { pressed = true; });
 for (const type of ['pointerup', 'pointercancel', 'blur']) addEventListener(type, () => { pressed = false; });
 
-// Put the new and changed events into the list this page already has.
+// Put the new and changed events, and sub-agent logs, with the ones this page already has.
 function withEvents(data) {
   const s = data.session;
   if (!s) return data;
@@ -1105,6 +1111,12 @@ function withEvents(data) {
     const all = new Map(state.session.events.map((e) => [e.n, e]));
     for (const e of data.events) all.set(e.n, e);
     s.events = [...all.values()].filter((e) => e.n >= data.firstEvent).sort((a, b) => a.n - b.n);
+  }
+  const older = new Map(data.partial ? state.session.agents.map((a) => [a.id, a]) : []), logs = new Map(data.agentLogs.map((a) => [a.id, a]));
+  for (const a of s.agents) {
+    const { prompt = '', report = '', events = [] } = logs.get(a.id) || older.get(a.id)?.log || {};
+    a.log = { prompt, report, events };
+    Object.assign(a, { prompt, events, report: a.status === 'running' ? '' : report });
   }
   s.commands = s.events.filter((e) => e.name === 'Bash' || e.name === 'PowerShell').slice(-60).reverse();
   return data;
@@ -1115,7 +1127,7 @@ async function poll() {
   const asked = sessionId, conn = document.getElementById('conn'), mine = state?.session;
   try {
     // A request that hangs is given up after 10 s, so one stuck answer can't stop updates for good.
-    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}${mine ? `&log=${mine.log}&rev=${mine.rev}` : ''}`, { signal: AbortSignal.timeout(10000) });
+    const res = await fetch(`/api/state?session=${encodeURIComponent(asked)}&have=${have}${mine ? `&log=${mine.log}&rev=${state.seen}` : ''}`, { signal: AbortSignal.timeout(10000) });
     if (stopped) return; // the Shut down button got there first
     if (res.status === 503) return showStopped(+res.headers.get('X-Standby-Ms')); // shut down from another tab
     if (!res.ok) { document.getElementById('conn').textContent = `server error (${res.status})`; return; }
@@ -1142,7 +1154,7 @@ async function poll() {
 document.getElementById('picker').onchange = (e) => {
   sessionId = e.target.value;
   history.replaceState(null, '', sessionId ? '?session=' + encodeURIComponent(sessionId) : '/');
-  open.clear(); resetMotion(); have = ''; e.target.blur(); poll();
+  have = ''; e.target.blur(); poll();
 };
 document.getElementById('pause').onclick = (e) => {
   paused = !paused;

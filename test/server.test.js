@@ -81,12 +81,12 @@ test('a page that has the events only gets the new and changed ones', () => {
   const log = writeLog([user('Hi'), tool('t1', 'Bash', { command: 'ls' })]);
   const first = log.state();
   assert.deepEqual([first.partial, first.events.length], [false, 2]);
-  const { log: name, rev } = first.session;
+  const { session: { log: name }, seen: rev } = first;
   log.add([user([{ type: 'tool_result', tool_use_id: 't1', content: 'done' }]), tool('t2', 'Read', { file_path: 'a' })]);
   const next = log.state(name, String(rev));
   assert.equal(next.partial, true);
   assert.deepEqual(next.events.map((e) => [e.id, e.done]), [['t1', true], ['t2', false]]);
-  assert.deepEqual(log.state(name, String(next.session.rev)).events, []);
+  assert.deepEqual(log.state(name, String(next.seen)).events, []);
   // A page that followed another log (or an earlier run of the server) gets everything.
   for (const other of [['other-1', '1'], [name, 'x'], [null, null]]) assert.equal(log.state(...other).events.length, 3);
 });
@@ -145,6 +145,38 @@ test('a quiet sub-agent is running during a long tool call, but not if the sessi
   assert.deepEqual(status(), { call: 'running', gone: 'stopped', lost: 'stopped' });
   started(2);
   assert.equal(status().call, 'stopped');
+});
+
+test('a picture counts as a message, also without any text', () => {
+  const image = { type: 'image', source: { type: 'base64', data: 'AAAA' } };
+  const s = parse(user([image]), user([{ type: 'text', text: 'Like this' }, image, image]));
+  assert.deepEqual(s.events.map((e) => [e.kind, e.text]), [['user', '[image]'], ['user', 'Like this\n[2 images]']]);
+  assert.equal(s.turns, 2);
+});
+
+test('the header and the picker show the same title', () => {
+  const log = writeLog([{ type: 'custom-title', customTitle: 'Old name' }, user('Hi')]);
+  const sessionFile = path.join(home, '.claude', 'sessions', '1.json');
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  fs.writeFileSync(sessionFile, JSON.stringify({ sessionId: log.id, pid: process.pid, name: 'New name', status: 'idle' }));
+  const { sessions, session } = log.state();
+  assert.deepEqual([sessions.find((x) => x.id === log.id).title, session.title], ['New name', 'New name']);
+});
+
+test('what a sub-agent did is only sent again once it did more', () => {
+  const log = writeLog([user('Go')]);
+  log.agent('a', [user('Count files'), tool('x', 'Bash')]);
+  log.agent('b', [user('Search'), tool('y', 'Grep')]);
+  const first = log.state();
+  assert.deepEqual(first.agentLogs.map((a) => [a.id, a.prompt, a.events.length]).sort(), [['a', 'Count files', 1], ['b', 'Search', 1]]);
+  const page = [first.session.log, String(first.seen)];
+  log.add([user('More')]);
+  assert.deepEqual(log.state(...page).agentLogs, []);
+  log.agent('b', [tool('z', 'Read')]);
+  const next = log.state(...page);
+  assert.deepEqual(next.agentLogs.map((a) => [a.id, a.events.length]), [['b', 2]]);
+  assert.equal(next.session.agents.length, 2);
+  assert.equal(log.state(null, null).agentLogs.length, 2);
 });
 
 test('the server survives bad addresses and refuses other hosts', async () => {
