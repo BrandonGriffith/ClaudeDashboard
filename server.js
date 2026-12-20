@@ -398,12 +398,14 @@ function titleOf(t) {
   return title || t.id.slice(0, 8);
 }
 
-function sessionList(transcripts, live) {
-  return transcripts.slice(0, 40).map((t) => ({
+// The newest 40, and the one on screen if it is older.
+function sessionList(transcripts, live, shown) {
+  return transcripts.filter((t, i) => i < 40 || t === shown).map((t) => ({
     id: t.id,
     title: live.get(t.id)?.name || titleOf(t),
     project: t.project,
-    mtime: t.mtime,
+    // To the minute, as shown: otherwise every line another session writes would count as news for this page.
+    mtime: Math.floor(t.mtime / 60000) * 60000,
     live: live.has(t.id),
     status: live.get(t.id)?.status || null,
   }));
@@ -532,14 +534,27 @@ function stateBody({ base, events, agentLogs, log, seen }, pageLog, rev) {
   return `{"partial":${partial},"seen":${seen},"firstEvent":${events[0]?.n ?? 0},"events":${unseen(events)},"agentLogs":${unseen(agentLogs)},${base.slice(1)}`;
 }
 
+// Files used by the session and its sub-agents together, newest first.
+function filesOf(states) {
+  const all = new Map();
+  for (const f of states.flatMap((s) => [...s.files.values()])) {
+    const sum = all.get(f.path) || { path: f.path, reads: 0, writes: 0, edits: 0, ts: 0 };
+    for (const k of ['reads', 'writes', 'edits']) sum[k] += f[k];
+    sum.ts = Math.max(sum.ts, f.ts || 0);
+    all.set(f.path, sum);
+  }
+  return [...all.values()].sort((a, b) => b.ts - a.ts);
+}
+
 // A session that was asked for is never swapped for a different one.
 function sessionState(t, live, transcripts, agentFiles) {
-  const sessions = sessionList(transcripts, live);
+  const sessions = sessionList(transcripts, live, t);
   if (!t) return { sessions, session: null };
 
   const s = readLog(t.file);
   const info = live.get(t.id);
   const agents = agentsFor(t, s, info, agentFiles);
+  const everyone = [s, ...agentFiles.map((f) => logs.get(f)).filter(Boolean)];
   let now = activity(s);
   if (!info) now = { state: 'closed', since: s.lastTs };
   else if (info.status === 'idle') now = { state: 'waiting', since: s.lastTs };
@@ -574,9 +589,9 @@ function sessionState(t, live, transcripts, agentFiles) {
       turns: s.turns,
       errors: s.errors,
       toolCounts: s.toolCounts,
-      timeline: callsOverTime([s, ...agentFiles.map((f) => logs.get(f)).filter(Boolean)]),
+      timeline: callsOverTime(everyone),
       plan: s.plan,
-      files: [...s.files.values()].sort((a, b) => b.ts - a.ts),
+      files: filesOf(everyone),
       commandCount: (s.toolCounts.Bash || 0) + (s.toolCounts.PowerShell || 0),
       eventCount: s.eventCount,
       agents,

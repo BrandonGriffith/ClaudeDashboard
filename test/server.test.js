@@ -179,6 +179,27 @@ test('what a sub-agent did is only sent again once it did more', () => {
   assert.equal(log.state(null, null).agentLogs.length, 2);
 });
 
+test('files used by sub-agents are listed with those of the session', () => {
+  const log = writeLog([tool('r', 'Read', { file_path: 'a.js' })]);
+  log.agent('a', [tool('e', 'Edit', { file_path: 'a.js' }), tool('w', 'Write', { file_path: 'b.js' })]);
+  assert.deepEqual(log.state().session.files.map((f) => [f.path, f.reads, f.writes, f.edits]).sort(), [['a.js', 1, 0, 1], ['b.js', 0, 1, 0]]);
+});
+
+test('the picker has the session on screen however old it is, and other sessions are no news within a minute', () => {
+  const touch = (log, ms) => fs.utimesSync(path.join(PROJECTS_DIR, 'project', log.id + '.jsonl'), new Date(ms), new Date(ms));
+  const old = writeLog([user('Hi')]), minute = Math.floor(Date.now() / 60000) * 60000;
+  touch(old, minute - 9e8);
+  const others = Array.from({ length: 41 }, () => writeLog([user('Hi')]));
+  const ids = old.state().sessions.map((s) => s.id);
+  assert.deepEqual([ids.length, ids.at(-1)], [41, old.id]);
+  touch(others[0], minute + 1000);
+  const before = stateResponse(old.id).tag;
+  touch(others[0], minute + 2000);
+  assert.equal(stateResponse(old.id).tag, before);
+  touch(others[0], minute + 61000);
+  assert.notEqual(stateResponse(old.id).tag, before);
+});
+
 test('the server survives bad addresses and refuses other hosts', async () => {
   await new Promise((done) => server.listen(0, '127.0.0.1', done));
   const get = (p, host = `127.0.0.1:${FIRST_PORT}`, method = 'GET', headers = {}) => new Promise((done, fail) => {

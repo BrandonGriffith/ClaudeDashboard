@@ -92,7 +92,9 @@
   @keyframes spin { to { transform:rotate(360deg); } }
 
   /* stat tiles */
-  .stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(140px,calc(50% - 5px)),1fr)); gap:10px; }
+  /* (Flex, so a last row with fewer cards is filled instead of leaving one card beside a gap.) */
+  .stats { display:flex; flex-wrap:wrap; gap:10px; }
+  .stats > * { flex:1 1 min(125px,calc(50% - 5px)); }
   .stat { position:relative; background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:10px 12px; overflow:hidden; min-width:0; }
   .stat::after { content:""; position:absolute; inset:0 auto 0 0; width:3px; background:var(--c); }
   .stat .ico { color:var(--c); }
@@ -288,8 +290,9 @@
     background:linear-gradient(90deg,transparent,rgba(224,122,85,.22),transparent); animation:planrun 2s linear infinite; animation-delay:var(--phase); }
   @keyframes planrun { from { transform:translateX(-100%); } to { transform:translateX(400%); } }
 
-  /* Nothing loops while the tab is out of sight. */
-  body.away *, body.away *::before, body.away *::after { animation-play-state:paused !important; }
+  /* Nothing loops while the tab is out of sight, or the server is gone: what is shown is then old. */
+  body.offline main { opacity:.5; }
+  :is(body.away, body.offline) *, :is(body.away, body.offline) *::before, :is(body.away, body.offline) *::after { animation-play-state:paused !important; }
 
   @media (prefers-reduced-motion:reduce) { *, *::before, *::after { animation:none !important; transition:none !important; } }
 </style>
@@ -548,6 +551,7 @@ function countdown(a) {
 // With no start time (a log with no timestamps yet) it shows nothing instead of "NaNh NaNm".
 const since = (from, tag = 'span', attrs = {}) => from ? h(tag, { ...attrs, 'data-from': from }, dur(Date.now() - from)) : h(tag, attrs, '–');
 setInterval(() => {
+  if (failed >= 2) return; // nobody knows what still runs
   const now = Date.now();
   for (const el of document.querySelectorAll('[data-from]')) {
     const text = dur(Math.floor((now - +el.dataset.from) / 1000) * 1000);
@@ -1122,6 +1126,20 @@ function withEvents(data) {
   return data;
 }
 
+// Two failed tries in a row (one may be a hiccup): stop showing old activity as if it were happening now.
+let failed = 0;
+function connected(ok) {
+  const was = failed;
+  failed = ok ? 0 : failed + 1;
+  if (failed === 2) {
+    document.body.classList.add('offline');
+    document.getElementById('status').replaceChildren(h('span', { class: 'chip', style: 'margin:0' }, h('span', { class: 'dot' }), 'not connected'));
+  } else if (ok && was >= 2) {
+    document.body.classList.remove('offline');
+    if (state) render();
+  }
+}
+
 async function poll() {
   if (stopped) return;
   const asked = sessionId, conn = document.getElementById('conn'), mine = state?.session;
@@ -1131,6 +1149,7 @@ async function poll() {
     if (stopped) return; // the Shut down button got there first
     if (res.status === 503) return showStopped(+res.headers.get('X-Standby-Ms')); // shut down from another tab
     if (!res.ok) { document.getElementById('conn').textContent = `server error (${res.status})`; return; }
+    connected(true);
     const changed = res.status !== 204;
     const data = changed ? await res.json() : state;
     if (asked !== sessionId) return;
@@ -1147,7 +1166,9 @@ async function poll() {
     // Say so when new activity is being held back, instead of claiming to be up to date.
     conn.textContent = changed && selecting ? 'on hold while text is selected' : `${paused ? 'paused · ' : ''}updated ${new Date().toLocaleTimeString()}`;
   } catch {
-    if (!stopped) document.getElementById('conn').textContent = 'server not reachable';
+    if (stopped) return;
+    document.getElementById('conn').textContent = 'server not reachable';
+    connected(false);
   }
 }
 
@@ -1181,6 +1202,7 @@ document.getElementById('shutdown').onclick = async (e) => {
 // The shut-down screen. Restart works while the server is still on standby.
 function showStopped(standbyMs) {
   stopped = true;
+  document.body.classList.remove('offline');
   // Pin the session on screen, so Restart comes back to it.
   const shown = state?.session?.id;
   if (shown) history.replaceState(null, '', '?session=' + encodeURIComponent(shown));
